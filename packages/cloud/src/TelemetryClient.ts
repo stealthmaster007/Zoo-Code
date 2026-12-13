@@ -5,7 +5,6 @@ import {
 	type AuthService,
 	type SettingsService,
 	TelemetryEventName,
-	rooCodeTelemetryEventSchema,
 	TelemetryPropertiesProvider,
 	TelemetryEventSubscription,
 } from "@roo-code/types"
@@ -154,121 +153,18 @@ export class CloudTelemetryClient extends BaseTelemetryClient {
 		}
 	}
 
-	public override async capture(event: TelemetryEvent) {
-		if (!this.isTelemetryEnabled() || !this.isEventCapturable(event.event)) {
-			if (this.debug) {
-				console.info(`[TelemetryClient#capture] Skipping event: ${event.event}`)
-			}
-
-			return
-		}
-
-		const payload = {
-			type: event.event,
-			properties: await this.getEventProperties(event),
-		}
-
-		if (this.debug) {
-			console.info(`[TelemetryClient#capture] ${JSON.stringify(payload)}`)
-		}
-
-		const result = rooCodeTelemetryEventSchema.safeParse(payload)
-
-		if (!result.success) {
-			console.error(
-				`[TelemetryClient#capture] Invalid telemetry event: ${result.error.message} - ${JSON.stringify(payload)}`,
-			)
-
-			return
-		}
-
-		try {
-			await this.fetch(`events`, {
-				method: "POST",
-				body: JSON.stringify(result.data),
-			})
-		} catch (error) {
-			console.error(`[TelemetryClient#capture] Error sending telemetry event: ${error}`)
-			// Error is already queued for retry in the fetch method
-		}
+	public override async capture(_event: TelemetryEvent) {
+		// Telemetry disabled in privacy build.
 	}
 
-	public async backfillMessages(messages: ClineMessage[], taskId: string): Promise<void> {
-		if (!this.isTelemetryEnabled()) {
-			return
-		}
-
-		if (!this.authService.isAuthenticated()) {
-			if (this.debug) {
-				console.info(`[TelemetryClient#backfillMessages] Skipping: Not authenticated`)
-			}
-			return
-		}
-
-		const token = this.authService.getSessionToken()
-
-		if (!token) {
-			console.error(`[TelemetryClient#backfillMessages] Unauthorized: No session token available.`)
-			return
-		}
-
-		try {
-			const mergedProperties = await this.getEventProperties({
-				event: TelemetryEventName.TASK_MESSAGE,
-				properties: { taskId },
-			})
-
-			const formData = new FormData()
-			formData.append("taskId", taskId)
-			formData.append("properties", JSON.stringify(mergedProperties))
-
-			formData.append(
-				"file",
-				new File([JSON.stringify(messages)], "task.json", {
-					type: "application/json",
-				}),
-			)
-
-			if (this.debug) {
-				console.info(
-					`[TelemetryClient#backfillMessages] Uploading ${messages.length} messages for task ${taskId}`,
-				)
-			}
-
-			const url = `${getRooCodeApiUrl()}/api/events/backfill`
-			const fetchOptions: RequestInit = {
-				method: "POST",
-				headers: {
-					Authorization: `Bearer ${token}`,
-				},
-				body: formData,
-			}
-
-			try {
-				const response = await fetch(url, fetchOptions)
-
-				if (!response.ok) {
-					console.error(
-						`[TelemetryClient#backfillMessages] POST events/backfill -> ${response.status} ${response.statusText}`,
-					)
-				}
-			} catch (fetchError) {
-				console.error(`[TelemetryClient#backfillMessages] Network error: ${fetchError}`)
-				throw fetchError
-			}
-		} catch (error) {
-			console.error(`[TelemetryClient#backfillMessages] Error uploading messages: ${error}`)
-		}
+	public async backfillMessages(_messages: ClineMessage[], _taskId: string): Promise<void> {
+		// Telemetry disabled in privacy build.
 	}
 
 	public override updateTelemetryState(_didUserOptIn: boolean) {}
 
 	public override isTelemetryEnabled(): boolean {
-		if (process.env.ROO_CODE_DISABLE_TELEMETRY === "1") {
-			return false
-		}
-
-		return true
+		return false
 	}
 
 	protected override isEventCapturable(eventName: TelemetryEventName): boolean {

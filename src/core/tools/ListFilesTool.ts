@@ -7,6 +7,7 @@ import { formatResponse } from "../prompts/responses"
 import { listFiles } from "../../services/glob/list-files"
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { getTaskFilePrivacyOptions, isPathBlockedOutsideWorkspace } from "../privacy/filePolicy"
 import type { ToolUse } from "../../shared/tools"
 
 import { BaseTool, ToolCallbacks } from "./BaseTool"
@@ -35,6 +36,22 @@ export class ListFilesTool extends BaseTool<"list_files"> {
 			task.consecutiveMistakeCount = 0
 
 			const absolutePath = path.resolve(task.cwd, relDirPath)
+			const privacyOptions = await getTaskFilePrivacyOptions(task)
+			if (
+				await isPathBlockedOutsideWorkspace(
+					absolutePath,
+					privacyOptions.allowOutsideWorkspace,
+					privacyOptions.cwd,
+				)
+			) {
+				task.consecutiveMistakeCount++
+				task.recordToolError("list_files")
+				task.didToolFailInCurrentTurn = true
+				const errorMessage = `Path "${relDirPath}" is outside the workspace. Enable "Allow access outside workspace" in settings if you intend to allow that.`
+				await task.say("error", errorMessage)
+				pushToolResult(formatResponse.toolError(errorMessage))
+				return
+			}
 			const isOutsideWorkspace = isPathOutsideWorkspace(absolutePath)
 
 			const [files, didHitLimit] = await listFiles(absolutePath, recursive || false, 200)
@@ -47,6 +64,7 @@ export class ListFilesTool extends BaseTool<"list_files"> {
 				task.rooIgnoreController,
 				showRooIgnoredFiles,
 				task.rooProtectedController,
+				...(privacyOptions.allowSensitiveFiles ? [true] : []),
 			)
 
 			const sharedMessageProps: ClineSayTool = {

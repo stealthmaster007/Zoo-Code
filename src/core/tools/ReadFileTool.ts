@@ -20,6 +20,7 @@ import { Task } from "../task/Task"
 import { formatResponse } from "../prompts/responses"
 import { RecordSource } from "../context-tracking/FileContextTrackerTypes"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { getReadablePath } from "../../utils/path"
 import { resolveApprovalFileTarget } from "./helpers/approvalFileTarget"
 import { extractTextFromFile, addLineNumbers, getSupportedBinaryFormats } from "../../integrations/misc/extract-text"
@@ -144,6 +145,7 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 		try {
 			// Phase 1: Validate and filter files for approval
 			const filesToApprove: FileResult[] = []
+			const privacyOptions = await getTaskFilePrivacyOptions(task)
 
 			for (const fileResult of fileResults) {
 				const relPath = fileResult.path
@@ -153,6 +155,19 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 				if (!accessAllowed) {
 					await task.say("rooignore_error", relPath)
 					const errorMsg = formatResponse.rooIgnoreError(relPath)
+					updateFileResult(relPath, {
+						status: "blocked",
+						error: errorMsg,
+						nativeContent: `File: ${relPath}\nError: ${errorMsg}`,
+					})
+					continue
+				}
+
+				// Privacy policy: block sensitive credential files and outside-workspace paths by default
+				const privacyCheck = await checkFilePrivacyPolicy(path.resolve(task.cwd, relPath), privacyOptions)
+				if (!privacyCheck.allowed) {
+					const errorMsg = privacyCheck.message ?? "Access denied by privacy policy."
+					await task.say("error", errorMsg)
 					updateFileResult(relPath, {
 						status: "blocked",
 						error: errorMsg,
@@ -685,6 +700,7 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 
 		// Process each file sequentially (legacy behavior)
 		const results: string[] = []
+		const legacyPrivacyOptions = await getTaskFilePrivacyOptions(task)
 
 		for (const entry of fileEntries) {
 			const relPath = entry.path
@@ -698,6 +714,16 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 				const errorMsg = formatResponse.rooIgnoreError(relPath)
 				results.push(`File: ${relPath}\nError: ${errorMsg}`)
 				// Mirror the native path: a blocked file marks the tool turn as failed.
+				task.didToolFailInCurrentTurn = true
+				continue
+			}
+
+			// Privacy policy validation
+			const privacyCheck = await checkFilePrivacyPolicy(fullPath, legacyPrivacyOptions)
+			if (!privacyCheck.allowed) {
+				const errorMsg = privacyCheck.message ?? "Access denied by privacy policy."
+				await task.say("error", errorMsg)
+				results.push(`File: ${relPath}\nError: ${errorMsg}`)
 				task.didToolFailInCurrentTurn = true
 				continue
 			}

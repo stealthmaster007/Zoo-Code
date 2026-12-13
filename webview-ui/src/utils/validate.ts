@@ -143,7 +143,7 @@ function validateModelsAndKeysProvided(
 			}
 			break
 		case providerIdentifiers.openai:
-			if (!apiConfiguration.openAiBaseUrl || !apiConfiguration.openAiApiKey || !apiConfiguration.openAiModelId) {
+			if (!apiConfiguration.openAiBaseUrl || !apiConfiguration.openAiModelId) {
 				return t("settings:validation.openAi")
 			}
 			break

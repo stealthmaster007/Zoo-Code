@@ -852,6 +852,13 @@ describe("ReadFileTool", () => {
 
 		it("should handle multiple files in legacy format", async () => {
 			const mockTask = createMockTask()
+			mockTask.providerRef.deref.mockReturnValue({
+				getState: vi.fn().mockResolvedValue({
+					maxImageFileSize: 5,
+					maxTotalImageSize: 20,
+					allowOutsideWorkspace: true,
+				}),
+			})
 			const callbacks = createMockCallbacks()
 
 			mockTask.ask.mockResolvedValue({ response: "yesButtonClicked", text: undefined, images: undefined })

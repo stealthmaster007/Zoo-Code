@@ -10,6 +10,7 @@ import { fileExistsAtPath, createDirectoriesForFile } from "../../utils/fs"
 import { stripLineNumbers, everyLineHasLineNumbers } from "../../integrations/misc/extract-text"
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { unescapeHtmlEntities } from "../../utils/text-normalization"
 import { EXPERIMENT_IDS, experiments } from "../../shared/experiments"
 import { convertNewFileToUnifiedDiff, computeDiffStats, sanitizeUnifiedDiff } from "../diff/stats"
@@ -54,10 +55,23 @@ export class WriteToFileTool extends BaseTool<"write_to_file"> {
 			return
 		}
 
+		const absolutePath = path.resolve(task.cwd, relPath)
+		const privacyOptions = await getTaskFilePrivacyOptions(task, { allowSensitiveWrite: true })
+		const privacyCheck = await checkFilePrivacyPolicy(absolutePath, privacyOptions)
+		if (!privacyCheck.allowed) {
+			task.consecutiveMistakeCount++
+			task.recordToolError("write_to_file")
+			task.didToolFailInCurrentTurn = true
+			const errorMsg = privacyCheck.message ?? "Access denied by privacy policy."
+			await task.say("error", errorMsg)
+			pushToolResult(formatResponse.toolError(errorMsg))
+			await task.diffViewProvider.reset()
+			return
+		}
+
 		const isWriteProtected = task.rooProtectedController?.isWriteProtected(relPath) || false
 
 		let fileExists: boolean
-		const absolutePath = path.resolve(task.cwd, relPath)
 
 		if (task.diffViewProvider.editType !== undefined) {
 			fileExists = task.diffViewProvider.editType === "modify"

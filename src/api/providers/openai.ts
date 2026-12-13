@@ -4,6 +4,7 @@ import axios from "axios"
 
 import {
 	type ModelInfo,
+	type OpenAiConnectionProbeResult,
 	providerIdentifiers,
 	azureOpenAiDefaultApiVersion,
 	isAzureAiInferenceBaseUrl,
@@ -36,7 +37,7 @@ import {
 import { OutputTokenLimitError } from "./utils/output-token-limit-error"
 import { getModelParams } from "../transform/model-params"
 
-import { DEFAULT_HEADERS, NOT_PROVIDED } from "./constants"
+import { NOT_PROVIDED } from "./constants"
 import { BaseProvider } from "./base-provider"
 import type { SingleCompletionHandler, ApiHandlerCreateMessageMetadata, CompletePromptOptions } from "../index"
 import { handleOpenAIError } from "./utils/error-handler"
@@ -49,6 +50,16 @@ import {
 	hasUsableTimeout,
 	toSdkTimeoutMs,
 } from "./utils/abort-signal"
+import { createOpenAiCompatibleFetch, normalizeOpenAiCompatibleBaseUrl } from "./utils/openai-compatible-fetch"
+import {
+	MAX_RATE_LIMIT_RETRIES,
+	MAX_RETRY_WAIT_MS,
+	limiterFor,
+	parseNextAccessTime,
+	retryDelayMs,
+	sleepWithSignal,
+} from "./utils/rate-limit"
+import { getSystemProxyUrl } from "../../utils/networkProxy"
 
 function isAzureV1BaseUrl(baseUrl?: string): boolean {
 	try {
@@ -56,6 +67,104 @@ function isAzureV1BaseUrl(baseUrl?: string): boolean {
 	} catch {
 		return false
 	}
+}
+
+/** Session-memoized endpoint+model capability fallbacks (ported from qwen-agent). */
+const reasoningUnsupported = new Set<string>()
+const thinkingUnsupported = new Set<string>()
+const usageUnsupported = new Set<string>()
+const maxCompletionTokensUnsupported = new Set<string>()
+const parallelToolCallsUnsupported = new Set<string>()
+const strictToolsUnsupported = new Set<string>()
+const observedContextWindows = new Map<string, number>()
+
+export function resetOpenAiCompatibleCapabilities(): void {
+	reasoningUnsupported.clear()
+	thinkingUnsupported.clear()
+	usageUnsupported.clear()
+	maxCompletionTokensUnsupported.clear()
+	parallelToolCallsUnsupported.clear()
+	strictToolsUnsupported.clear()
+	observedContextWindows.clear()
+}
+
+function capabilityKey(baseUrl: string | undefined, modelId: string): string {
+	return `${normalizeOpenAiCompatibleBaseUrl(baseUrl || "https://api.openai.com/v1").toLowerCase()}|${modelId}`
+}
+
+function extractErrorStatusAndBody(error: unknown): { status?: number; body: string } {
+	if (!error || typeof error !== "object") {
+		return { body: String(error ?? "") }
+	}
+	const err = error as {
+		status?: unknown
+		statusCode?: unknown
+		message?: unknown
+		error?: unknown
+		headers?: unknown
+	}
+	const status =
+		typeof err.status === "number" ? err.status : typeof err.statusCode === "number" ? err.statusCode : undefined
+	const parts: string[] = []
+	if (typeof err.message === "string") {
+		parts.push(err.message)
+	}
+	if (err.error) {
+		try {
+			parts.push(typeof err.error === "string" ? err.error : JSON.stringify(err.error))
+		} catch {
+			// ignore stringify errors
+		}
+	}
+	return { status, body: parts.join(" ") }
+}
+
+function readHeaderValue(headers: unknown, name: string): string | undefined {
+	if (!headers || typeof headers !== "object") {
+		return undefined
+	}
+	if (typeof (headers as Headers).get === "function") {
+		return (headers as Headers).get(name) ?? undefined
+	}
+	const record = headers as Record<string, unknown>
+	for (const [key, value] of Object.entries(record)) {
+		if (key.toLowerCase() === name.toLowerCase() && typeof value === "string") {
+			return value
+		}
+	}
+	return undefined
+}
+
+function isCapabilityStatus(status: number | undefined): boolean {
+	return status === 400 || status === 404 || status === 422
+}
+
+function isReasoningRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /reasoning|thinking|effort|max_thinking_tokens/i.test(body)
+}
+
+function isThinkingRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /chat_template_kwargs|enable_thinking/i.test(body)
+}
+
+function isUsageRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /stream_options|include_usage/i.test(body)
+}
+
+function isMaxCompletionTokensRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /max_completion_tokens/i.test(body)
+}
+
+function isParallelToolCallsRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /parallel_tool_calls/i.test(body)
+}
+
+function isStrictToolRejection(status: number | undefined, body: string): boolean {
+	return isCapabilityStatus(status) && /strict|additionalProperties/i.test(body)
+}
+
+function isAsyncIterableStream<T>(value: unknown): value is AsyncIterable<T> {
+	return Boolean(value && typeof value === "object" && Symbol.asyncIterator in value)
 }
 
 type OpenAiUsage =
@@ -87,17 +196,19 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 		this.options = options
 		this.extraBody = parseOpenAiExtraBody(options.openAiExtraBody).data
 
-		const baseURL = this.options.openAiBaseUrl || "https://api.openai.com/v1"
-		const apiKey = this.options.openAiApiKey ?? NOT_PROVIDED
+		const rawBaseUrl = this.options.openAiBaseUrl || "https://api.openai.com/v1"
 		const isAzureAiInference = this._isAzureAiInference(this.options.openAiBaseUrl)
 		const isAzureOpenAi = isAzureOpenAiBaseUrl(this.options.openAiBaseUrl, options.openAiUseAzure)
-
+		const isAzureV1 = isAzureV1BaseUrl(rawBaseUrl)
+		const baseURL =
+			isAzureV1 || isAzureAiInference || isAzureOpenAi
+				? rawBaseUrl.trim()
+				: normalizeOpenAiCompatibleBaseUrl(rawBaseUrl) || "https://api.openai.com/v1"
+		const apiKey = this.options.openAiApiKey?.trim() || NOT_PROVIDED
 		const headers = {
-			...DEFAULT_HEADERS,
 			...(this.options.openAiHeaders || {}),
 		}
-
-		const isAzureV1 = isAzureV1BaseUrl(baseURL)
+		const customFetch = createOpenAiCompatibleFetch({ explicitHeaders: this.options.openAiHeaders })
 		if (isAzureAiInference && this.options.openAiUseResponsesApi) {
 			throw new Error(
 				"Responses API requires an /openai/v1 base URL for Azure AI Inference. Update the Base URL or disable Use Responses API.",
@@ -113,6 +224,7 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 				apiKey,
 				defaultHeaders: headers,
 				timeout: this.timeoutMs,
+				fetch: customFetch,
 			})
 		} else if (isAzureAiInference) {
 			// Azure AI Inference Service (e.g., for DeepSeek) uses a different path structure
@@ -122,6 +234,7 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 				defaultHeaders: headers,
 				defaultQuery: { "api-version": this.options.azureApiVersion || "2024-05-01-preview" },
 				timeout: this.timeoutMs,
+				fetch: customFetch,
 			})
 		} else if (isAzureOpenAi) {
 			// Azure API shape slightly differs from the core API shape:
@@ -133,6 +246,7 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 				apiVersion: this.options.azureApiVersion || azureOpenAiDefaultApiVersion,
 				defaultHeaders: headers,
 				timeout: this.timeoutMs,
+				fetch: customFetch,
 			})
 		} else {
 			this.client = new OpenAI({
@@ -140,6 +254,7 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 				apiKey,
 				defaultHeaders: headers,
 				timeout: this.timeoutMs,
+				fetch: customFetch,
 			})
 		}
 	}
@@ -152,10 +267,11 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 		// Each generator owns its reader. An older usage drain cannot change the current signature.
 		const signatureReader = new ThoughtSignatureReader()
 		this.thoughtSignatureReader = signatureReader
-		this.signatureOrigin = thoughtSignatureOrigin(
+		const signatureOrigin = thoughtSignatureOrigin(
 			this.options.openAiBaseUrl || "https://api.openai.com/v1",
 			this.options.openAiModelId ?? "",
 		)
+		this.signatureOrigin = signatureOrigin
 		const modelId = this.options.openAiModelId ?? ""
 		// Opt-in Responses API path: some OpenAI-compatible endpoints (e.g. Azure
 		// OpenAI deployments of reasoning models behind corporate gateways) reject
@@ -168,10 +284,6 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 
 		const { info: modelInfo, reasoning } = this.getModel()
 		const modelUrl = this.options.openAiBaseUrl ?? ""
-		// Stryker disable next-line LogicalOperator: equivalent. An unset option makes `&&`
-		// yield undefined, which the parameter default in convertToolsForOpenAI turns back into
-		// the same strict value as `??`.
-		const strictToolSchemas = this.options.openAiStrictToolSchemas ?? DEFAULT_OPEN_AI_STRICT_TOOL_SCHEMAS
 		const isAzureAiInference = this._isAzureAiInference(modelUrl)
 		const deepseekReasoner = this.usesR1Format(modelId)
 
@@ -237,40 +349,105 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 			}
 
 			const isGrokXAI = this._isGrokXAI(this.options.openAiBaseUrl)
+			const capKey = capabilityKey(this.options.openAiBaseUrl, modelId)
+			const allowStrictFallback = this.options.openAiStrictToolSchemas === undefined
 
-			let requestOptions: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
-				model: modelId,
-				// Some OpenAI-Compatible models (e.g. claude-opus-4-7, claude-opus-4-8) reject
-				// `temperature` as deprecated/unsupported, so honor the model's `supportsTemperature`
-				// flag and omit it when that flag is false. Beyond that, only send `temperature` when
-				// the user set a custom value or the model needs a specific default (deepseek-reasoner);
-				// otherwise omit it so the server's own default applies instead of forcing 0.
-				...(modelInfo.supportsTemperature !== false &&
-					(this.options.modelTemperature != null || deepseekReasoner) && {
-						temperature: this.options.modelTemperature ?? DEEP_SEEK_DEFAULT_TEMPERATURE,
-					}),
-				messages: applyThoughtSignatures(messages, convertedMessages, { origin: this.signatureOrigin }),
-				stream: true as const,
-				...(isGrokXAI ? {} : { stream_options: { include_usage: true } }),
-				...(reasoning && reasoning),
-				tools: this.convertToolsForOpenAI(metadata?.tools, strictToolSchemas),
-				tool_choice: metadata?.tool_choice,
-				parallel_tool_calls: metadata?.parallelToolCalls ?? true,
+			const buildStreamingRequest = () => {
+				const useStrictTools =
+					this.options.openAiStrictToolSchemas !== undefined
+						? this.options.openAiStrictToolSchemas
+						: !strictToolsUnsupported.has(capKey) && DEFAULT_OPEN_AI_STRICT_TOOL_SCHEMAS
+
+				const thinkingExtras: Record<string, unknown> = {}
+				if (
+					this.options.openAiThinking &&
+					this.options.openAiThinking !== "auto" &&
+					!thinkingUnsupported.has(capKey)
+				) {
+					thinkingExtras.chat_template_kwargs = {
+						enable_thinking: this.options.openAiThinking === "enabled",
+					}
+				}
+				if (
+					(this.options.openAiMaxThinkingTokens ?? 0) > 0 &&
+					this.options.openAiThinking !== "disabled" &&
+					!reasoningUnsupported.has(capKey)
+				) {
+					thinkingExtras.max_thinking_tokens = this.options.openAiMaxThinkingTokens
+				}
+
+				const includeReasoning =
+					reasoning && !reasoningUnsupported.has(capKey) && this.options.openAiThinking !== "disabled"
+
+				const req: OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming & Record<string, unknown> = {
+					model: modelId,
+					...(modelInfo.supportsTemperature !== false &&
+						(this.options.modelTemperature != null || deepseekReasoner) && {
+							temperature: this.options.modelTemperature ?? DEEP_SEEK_DEFAULT_TEMPERATURE,
+						}),
+					messages: applyThoughtSignatures(messages, convertedMessages, { origin: signatureOrigin }),
+					stream: true as const,
+					...(isGrokXAI || usageUnsupported.has(capKey) ? {} : { stream_options: { include_usage: true } }),
+					...(includeReasoning ? reasoning : {}),
+					...thinkingExtras,
+					tools: this.convertToolsForOpenAI(metadata?.tools, useStrictTools),
+					tool_choice: metadata?.tool_choice,
+					...(parallelToolCallsUnsupported.has(capKey)
+						? {}
+						: { parallel_tool_calls: metadata?.parallelToolCalls ?? true }),
+				}
+
+				this.addMaxTokensIfNeeded(req, modelInfo, capKey)
+				return this.withExtraBody(req)
 			}
 
-			// Add max_tokens if needed
-			this.addMaxTokensIfNeeded(requestOptions, modelInfo)
-			requestOptions = this.withExtraBody(requestOptions)
-
-			let stream
-			try {
-				stream = await this.client.chat.completions.create(requestOptions, {
+			const streamOrCompletion = await this.createChatCompletionWithCompatibility<
+				ReturnType<typeof buildStreamingRequest>,
+				AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk> | OpenAI.Chat.Completions.ChatCompletion
+			>(
+				buildStreamingRequest,
+				{
 					signal: metadata?.abortSignal,
 					...(hasUsableTimeout(metadata?.timeoutMs) ? { timeout: toSdkTimeoutMs(metadata.timeoutMs) } : {}),
 					...(isAzureAiInference ? { path: OPENAI_AZURE_AI_INFERENCE_PATH } : {}),
-				})
-			} catch (error) {
-				throw handleOpenAIError(error, this.providerName)
+				},
+				{ capKey, allowStrictFallback, abortSignal: metadata?.abortSignal },
+			)
+
+			// Some office OpenAI-compatible gateways ignore `stream: true` and return a JSON ChatCompletion.
+			if (!isAsyncIterableStream<OpenAI.Chat.Completions.ChatCompletionChunk>(streamOrCompletion)) {
+				const completion = streamOrCompletion
+				const choice = completion?.choices?.[0]
+				const message = choice?.message as
+					| (OpenAI.Chat.Completions.ChatCompletionMessage & {
+							reasoning_content?: string
+							reasoning?: string
+					  })
+					| undefined
+				const reasoningText = message?.reasoning_content || message?.reasoning
+				if (reasoningText) {
+					yield { type: "reasoning", text: reasoningText }
+				}
+				signatureReader.update(message?.tool_calls)
+				if (message?.tool_calls) {
+					for (const toolCall of message.tool_calls) {
+						if (toolCall.type === "function") {
+							yield {
+								type: "tool_call",
+								id: toolCall.id,
+								name: toolCall.function.name,
+								arguments: toolCall.function.arguments,
+							}
+						}
+					}
+				}
+				if (message?.content) {
+					yield { type: "text", text: message.content }
+				}
+				if (completion?.usage) {
+					yield this.processUsageMetrics(completion.usage, modelInfo)
+				}
+				return
 			}
 
 			const matcher = new TagMatcher(
@@ -284,8 +461,15 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 
 			let lastUsage
 			const activeToolCallIds = new Set<string>()
+			const idleTimeoutMs = hasUsableTimeout(metadata?.timeoutMs)
+				? toSdkTimeoutMs(metadata.timeoutMs)
+				: this.timeoutMs
 
-			for await (const chunk of stream) {
+			for await (const chunk of this.withIdleStreamWatchdog(
+				streamOrCompletion,
+				idleTimeoutMs,
+				metadata?.abortSignal,
+			)) {
 				const delta = chunk.choices?.[0]?.delta ?? {}
 				const finishReason = chunk.choices?.[0]?.finish_reason
 				signatureReader.update(delta.tool_calls)
@@ -316,35 +500,69 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 				yield this.processUsageMetrics(lastUsage, modelInfo)
 			}
 		} else {
-			let requestOptions: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
-				model: modelId,
-				messages: deepseekReasoner
-					? convertToR1Format([{ role: "user", content: systemPrompt }, ...messages])
-					: [systemMessage, ...convertToOpenAiMessages(messages)],
-				...reasoning,
-				// Tools are always present (minimum ALWAYS_AVAILABLE_TOOLS)
-				tools: this.convertToolsForOpenAI(metadata?.tools, strictToolSchemas),
-				tool_choice: metadata?.tool_choice,
-				parallel_tool_calls: metadata?.parallelToolCalls ?? true,
+			const capKey = capabilityKey(this.options.openAiBaseUrl, modelId)
+			const allowStrictFallback = this.options.openAiStrictToolSchemas === undefined
+
+			const buildNonStreamingRequest = () => {
+				const useStrictTools =
+					this.options.openAiStrictToolSchemas !== undefined
+						? this.options.openAiStrictToolSchemas
+						: !strictToolsUnsupported.has(capKey) && DEFAULT_OPEN_AI_STRICT_TOOL_SCHEMAS
+
+				const thinkingExtras: Record<string, unknown> = {}
+				if (
+					this.options.openAiThinking &&
+					this.options.openAiThinking !== "auto" &&
+					!thinkingUnsupported.has(capKey)
+				) {
+					thinkingExtras.chat_template_kwargs = {
+						enable_thinking: this.options.openAiThinking === "enabled",
+					}
+				}
+				if (
+					(this.options.openAiMaxThinkingTokens ?? 0) > 0 &&
+					this.options.openAiThinking !== "disabled" &&
+					!reasoningUnsupported.has(capKey)
+				) {
+					thinkingExtras.max_thinking_tokens = this.options.openAiMaxThinkingTokens
+				}
+
+				const includeReasoning =
+					reasoning && !reasoningUnsupported.has(capKey) && this.options.openAiThinking !== "disabled"
+
+				const req: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & Record<string, unknown> = {
+					model: modelId,
+					messages: deepseekReasoner
+						? convertToR1Format([{ role: "user", content: systemPrompt }, ...messages])
+						: [systemMessage, ...convertToOpenAiMessages(messages)],
+					...(includeReasoning ? reasoning : {}),
+					...thinkingExtras,
+					tools: this.convertToolsForOpenAI(metadata?.tools, useStrictTools),
+					tool_choice: metadata?.tool_choice,
+					...(parallelToolCallsUnsupported.has(capKey)
+						? {}
+						: { parallel_tool_calls: metadata?.parallelToolCalls ?? true }),
+				}
+
+				req.messages = applyThoughtSignatures(messages, req.messages, {
+					origin: signatureOrigin,
+				})
+				this.addMaxTokensIfNeeded(req, modelInfo, capKey)
+				return this.withExtraBody(req)
 			}
 
-			requestOptions.messages = applyThoughtSignatures(messages, requestOptions.messages, {
-				origin: this.signatureOrigin,
-			})
-			// Add max_tokens if needed
-			this.addMaxTokensIfNeeded(requestOptions, modelInfo)
-			requestOptions = this.withExtraBody(requestOptions)
-
-			let response
-			try {
-				response = await this.client.chat.completions.create(requestOptions, {
+			const response = await this.createChatCompletionWithCompatibility<
+				ReturnType<typeof buildNonStreamingRequest>,
+				OpenAI.Chat.Completions.ChatCompletion
+			>(
+				buildNonStreamingRequest,
+				{
 					signal: metadata?.abortSignal,
 					...(hasUsableTimeout(metadata?.timeoutMs) ? { timeout: toSdkTimeoutMs(metadata.timeoutMs) } : {}),
 					...(this._isAzureAiInference(modelUrl) ? { path: OPENAI_AZURE_AI_INFERENCE_PATH } : {}),
-				})
-			} catch (error) {
-				throw handleOpenAIError(error, this.providerName)
-			}
+				},
+				{ capKey, allowStrictFallback, abortSignal: metadata?.abortSignal },
+			)
 
 			const message = response.choices?.[0]?.message
 			signatureReader.update(message?.tool_calls)
@@ -774,6 +992,173 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 		}
 	}
 
+	private async createChatCompletionWithCompatibility<TReq extends Record<string, unknown>, TRes>(
+		buildRequest: () => TReq,
+		requestOptions: Record<string, unknown>,
+		context: {
+			capKey: string
+			allowStrictFallback: boolean
+			abortSignal?: AbortSignal
+		},
+	): Promise<TRes> {
+		const { capKey, allowStrictFallback, abortSignal } = context
+		const limiter = limiterFor(
+			this.options.openAiBaseUrl || "https://api.openai.com/v1",
+			this.options.openAiMaxRequestsPerMinute ?? 0,
+		)
+
+		for (let rateAttempt = 0; ; rateAttempt++) {
+			await limiter.acquire(abortSignal)
+			const body = buildRequest()
+
+			try {
+				return (await this.client.chat.completions.create(
+					body as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+					requestOptions,
+				)) as unknown as TRes
+			} catch (error) {
+				const { status, body: errBody } = extractErrorStatusAndBody(error)
+
+				// Rate limit (429 / 503): retry internally only when the server provides an explicit
+				// Retry-After or nextAccessTime reset window, or when client-side RPM pacing is enabled;
+				// otherwise propagate immediately so Task.backoffAndAnnounce handles standard retries.
+				if (status === 429 || status === 503) {
+					const retryAfter = readHeaderValue((error as { headers?: unknown })?.headers, "retry-after")
+					const statedReset = parseNextAccessTime(errBody)
+					const hasServerWaitHint = retryAfter !== undefined || statedReset !== undefined
+					const hasRpmPacing = (this.options.openAiMaxRequestsPerMinute ?? 0) > 0
+					if (hasServerWaitHint || hasRpmPacing) {
+						const waitMs = retryDelayMs(status, retryAfter, errBody, rateAttempt)
+						if (rateAttempt < MAX_RATE_LIMIT_RETRIES && waitMs <= MAX_RETRY_WAIT_MS) {
+							await sleepWithSignal(waitMs, abortSignal)
+							continue
+						}
+					}
+					if (statedReset !== undefined && statedReset > 0) {
+						const wrapped = handleOpenAIError(error, this.providerName)
+						wrapped.message = `${wrapped.message} (Access resumes around ${new Date(Date.now() + statedReset).toISOString()})`
+						throw wrapped
+					}
+					throw handleOpenAIError(error, this.providerName)
+				}
+
+				// Independent session-memoized capability fallbacks (ported from qwen-agent).
+				let updatedCapability = false
+				if ("stream_options" in body && isUsageRejection(status, errBody) && !usageUnsupported.has(capKey)) {
+					usageUnsupported.add(capKey)
+					updatedCapability = true
+				}
+				if (
+					"chat_template_kwargs" in body &&
+					isThinkingRejection(status, errBody) &&
+					!thinkingUnsupported.has(capKey)
+				) {
+					thinkingUnsupported.add(capKey)
+					updatedCapability = true
+				}
+				if (
+					("reasoning_effort" in body || "max_thinking_tokens" in body) &&
+					isReasoningRejection(status, errBody) &&
+					!reasoningUnsupported.has(capKey)
+				) {
+					reasoningUnsupported.add(capKey)
+					updatedCapability = true
+				}
+				if (
+					"max_completion_tokens" in body &&
+					isMaxCompletionTokensRejection(status, errBody) &&
+					!maxCompletionTokensUnsupported.has(capKey)
+				) {
+					maxCompletionTokensUnsupported.add(capKey)
+					updatedCapability = true
+				}
+				if (
+					"parallel_tool_calls" in body &&
+					isParallelToolCallsRejection(status, errBody) &&
+					!parallelToolCallsUnsupported.has(capKey)
+				) {
+					parallelToolCallsUnsupported.add(capKey)
+					updatedCapability = true
+				}
+				if (
+					allowStrictFallback &&
+					Array.isArray(body.tools) &&
+					body.tools.length > 0 &&
+					isStrictToolRejection(status, errBody) &&
+					!strictToolsUnsupported.has(capKey)
+				) {
+					strictToolsUnsupported.add(capKey)
+					updatedCapability = true
+				}
+
+				if (updatedCapability) {
+					continue
+				}
+
+				throw handleOpenAIError(error, this.providerName)
+			}
+		}
+	}
+
+	private async *withIdleStreamWatchdog<T>(
+		stream: AsyncIterable<T>,
+		idleTimeoutMs: number,
+		abortSignal?: AbortSignal,
+	): AsyncGenerator<T> {
+		const iterator = stream[Symbol.asyncIterator]()
+		const effectiveTimeout = Math.max(5_000, idleTimeoutMs)
+
+		try {
+			for (;;) {
+				let timer: ReturnType<typeof setTimeout> | undefined
+				const nextPromise = iterator.next()
+				const timeoutPromise = new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						reject(
+							new Error(
+								`No response from the model for ${Math.round(effectiveTimeout / 1000)}s. Raise "zoo-code.apiRequestTimeout" or check that the server is healthy.`,
+							),
+						)
+					}, effectiveTimeout)
+				})
+				let abortListener: (() => void) | undefined
+				const abortPromise = abortSignal
+					? new Promise<never>((_, reject) => {
+							if (abortSignal.aborted) {
+								reject(createAbortError(this.providerName))
+								return
+							}
+							abortListener = () => reject(createAbortError(this.providerName))
+							abortSignal.addEventListener("abort", abortListener, { once: true })
+						})
+					: undefined
+
+				try {
+					const racers: Array<Promise<IteratorResult<T>>> = [nextPromise, timeoutPromise]
+					if (abortPromise) {
+						racers.push(abortPromise)
+					}
+					const step = await Promise.race(racers)
+					if (step.done) {
+						return
+					}
+					yield step.value
+				} finally {
+					if (timer !== undefined) {
+						clearTimeout(timer)
+					}
+					if (abortSignal && abortListener) {
+						abortSignal.removeEventListener("abort", abortListener)
+					}
+				}
+			}
+		} finally {
+			if (typeof iterator.return === "function") {
+				await iterator.return().catch(() => undefined)
+			}
+		}
+	}
+
 	protected _getUrlHost(baseUrl?: string): string {
 		try {
 			return new URL(baseUrl ?? "").hostname
@@ -792,21 +1177,23 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 	}
 
 	/**
-	 * Adds max_completion_tokens to the request body if needed based on provider configuration
-	 * Note: max_tokens is deprecated in favor of max_completion_tokens as per OpenAI documentation
-	 * O3 family models handle max_tokens separately in handleO3FamilyMessage
+	 * Adds max_completion_tokens (or max_tokens when the endpoint rejects max_completion_tokens)
+	 * to the request body if needed based on provider configuration.
 	 */
 	protected addMaxTokensIfNeeded(
 		requestOptions:
-			| OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming
-			| OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+			| (OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming & { max_tokens?: number | null })
+			| (OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & { max_tokens?: number | null }),
 		modelInfo: ModelInfo,
+		capKey?: string,
 	): void {
-		// Only an explicit includeMaxTokens: false opts out; unset follows the checkbox default.
-		// Using max_completion_tokens as max_tokens is deprecated
 		const maxTokens = resolveOpenAiCompatibleMaxTokens(this.options, modelInfo)
 		if (maxTokens !== undefined) {
-			requestOptions.max_completion_tokens = maxTokens
+			if (capKey && maxCompletionTokensUnsupported.has(capKey)) {
+				requestOptions.max_tokens = maxTokens
+			} else {
+				requestOptions.max_completion_tokens = maxTokens
+			}
 		}
 	}
 
@@ -815,37 +1202,285 @@ export class OpenAiHandler extends BaseProvider implements SingleCompletionHandl
 	}
 }
 
+function readModelContextWindow(entry: unknown): number | undefined {
+	if (!entry || typeof entry !== "object") {
+		return undefined
+	}
+	const item = entry as Record<string, unknown> & { meta?: Record<string, unknown> }
+	const candidates = [
+		item.max_model_len,
+		item.context_length,
+		item.max_context_length,
+		item.context_window,
+		item.n_ctx,
+		item.meta?.n_ctx_train,
+		item.meta?.n_ctx,
+	]
+	for (const value of candidates) {
+		const n = Number(value)
+		if (Number.isFinite(n) && n > 0) {
+			return Math.floor(n)
+		}
+	}
+	return undefined
+}
+
 export async function getOpenAiModels(baseUrl?: string, apiKey?: string, openAiHeaders?: Record<string, string>) {
 	try {
 		if (!baseUrl) {
 			return []
 		}
 
-		// Trim whitespace from baseUrl to handle cases where users accidentally include spaces
-		const trimmedBaseUrl = baseUrl.trim()
+		// Trim whitespace and normalize trailing slashes / `/chat/completions`.
+		const normalizedBaseUrl = normalizeOpenAiCompatibleBaseUrl(baseUrl)
 
-		if (!URL.canParse(trimmedBaseUrl)) {
+		if (!normalizedBaseUrl || !URL.canParse(normalizedBaseUrl)) {
 			return []
 		}
 
-		const config: Record<string, any> = {}
+		const modelsUrl = `${normalizedBaseUrl}/models`
+		const config: Record<string, unknown> = {}
 		const headers: Record<string, string> = {
-			...DEFAULT_HEADERS,
 			...(openAiHeaders || {}),
 		}
 
-		if (apiKey) {
-			headers["Authorization"] = `Bearer ${apiKey}`
+		const trimmedKey = apiKey?.trim()
+		if (trimmedKey && trimmedKey !== NOT_PROVIDED) {
+			headers["Authorization"] = `Bearer ${trimmedKey}`
 		}
 
 		if (Object.keys(headers).length > 0) {
 			config["headers"] = headers
 		}
 
-		const response = await axios.get(`${trimmedBaseUrl}/models`, config)
-		const modelsArray = response.data?.data?.map((model: any) => model.id) || []
+		const proxyUrl = getSystemProxyUrl(modelsUrl)
+		if (proxyUrl) {
+			if (modelsUrl.startsWith("https:")) {
+				const { HttpsProxyAgent } = await import("https-proxy-agent")
+				config["httpsAgent"] = new HttpsProxyAgent(proxyUrl)
+			} else {
+				const { HttpProxyAgent } = await import("http-proxy-agent")
+				config["httpAgent"] = new HttpProxyAgent(proxyUrl)
+			}
+			config["proxy"] = false
+		}
+
+		const response = await axios.get(modelsUrl, config)
+		const entries = Array.isArray(response.data?.data)
+			? response.data.data
+			: Array.isArray(response.data)
+				? response.data
+				: []
+		const modelsArray = entries
+			.map((model: { id?: unknown }) => (typeof model?.id === "string" ? model.id : undefined))
+			.filter((id: string | undefined): id is string => Boolean(id))
 		return [...new Set<string>(modelsArray)]
 	} catch {
 		return []
+	}
+}
+
+/**
+ * Minimal non-streaming probe (ported from qwen-agent's testConnection) used by
+ * the OpenAI Compatible settings "Test Connection" button.
+ */
+export async function testOpenAiConnection(
+	options: ApiHandlerOptions & { abortSignal?: AbortSignal },
+): Promise<OpenAiConnectionProbeResult> {
+	const rawBaseUrl = (options.openAiBaseUrl || "").trim()
+	const normalizedBaseUrl = normalizeOpenAiCompatibleBaseUrl(rawBaseUrl)
+	if (!normalizedBaseUrl || !URL.canParse(normalizedBaseUrl)) {
+		return {
+			ok: false,
+			error: "Base URL is empty or invalid.",
+		}
+	}
+
+	const modelId = (options.openAiModelId || "").trim()
+	if (!modelId) {
+		return {
+			ok: false,
+			error: "Model ID is empty.",
+		}
+	}
+
+	const controller = new AbortController()
+	const timer = setTimeout(() => controller.abort(), 30_000)
+	const externalSignal = options.abortSignal
+	const onExternalAbort = () => controller.abort()
+	externalSignal?.addEventListener("abort", onExternalAbort, { once: true })
+
+	const customFetch = createOpenAiCompatibleFetch({ explicitHeaders: options.openAiHeaders })
+	const headers: Record<string, string> = {
+		"Content-Type": "application/json",
+		Accept: "application/json",
+		...(options.openAiHeaders || {}),
+	}
+	const trimmedKey = options.openAiApiKey?.trim()
+	if (trimmedKey && trimmedKey !== NOT_PROVIDED) {
+		headers["Authorization"] = `Bearer ${trimmedKey}`
+	}
+
+	const chatUrl = `${normalizedBaseUrl}/chat/completions`
+	const modelsUrl = `${normalizedBaseUrl}/models`
+	const capKey = capabilityKey(normalizedBaseUrl, modelId)
+	const limiter = limiterFor(normalizedBaseUrl, options.openAiMaxRequestsPerMinute ?? 0)
+
+	const fetchPaced = async (url: string, init: RequestInit): Promise<Response> => {
+		for (let attempt = 0; ; attempt++) {
+			await limiter.acquire(controller.signal)
+			const res = await customFetch(url, init)
+			if (res.status !== 429 && res.status !== 503) {
+				return res
+			}
+			const text = await res.text().catch(() => "")
+			const waitMs = retryDelayMs(res.status, res.headers.get("retry-after"), text, attempt)
+			if (attempt >= MAX_RATE_LIMIT_RETRIES || waitMs > MAX_RETRY_WAIT_MS) {
+				return new Response(text, { status: res.status, statusText: res.statusText })
+			}
+			await sleepWithSignal(waitMs, controller.signal)
+		}
+	}
+
+	try {
+		const body: Record<string, unknown> = {
+			model: modelId,
+			messages: [{ role: "user", content: "Reply with the single word: ready" }],
+			max_tokens: 256,
+			temperature: 0,
+			stream: false,
+			...(thinkingUnsupported.has(capKey) ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+		}
+
+		let res = await fetchPaced(chatUrl, {
+			method: "POST",
+			headers,
+			body: JSON.stringify(body),
+			signal: controller.signal,
+		})
+
+		if (!res.ok) {
+			const errText = await res.text().catch(() => "")
+			let retried = false
+			if (isThinkingRejection(res.status, errText)) {
+				thinkingUnsupported.add(capKey)
+				delete body.chat_template_kwargs
+				retried = true
+			}
+			if (/max_tokens/i.test(errText) && /max_completion_tokens/i.test(errText)) {
+				delete body.max_tokens
+				body.max_completion_tokens = 256
+				retried = true
+			}
+			if (retried) {
+				res = await fetchPaced(chatUrl, {
+					method: "POST",
+					headers,
+					body: JSON.stringify(body),
+					signal: controller.signal,
+				})
+			} else {
+				return {
+					ok: false,
+					error: `HTTP ${res.status}: ${errText.slice(0, 400)}`,
+				}
+			}
+			if (!res.ok) {
+				const retryErrText = await res.text().catch(() => "")
+				return {
+					ok: false,
+					error: `HTTP ${res.status}: ${retryErrText.slice(0, 400)}`,
+				}
+			}
+		}
+
+		const json = (await res.json()) as {
+			choices?: Array<{
+				message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }
+			}>
+		}
+		const message = json?.choices?.[0]?.message ?? {}
+		const reply = typeof message.content === "string" ? message.content.trim() : ""
+		const reasoning =
+			typeof message.reasoning_content === "string"
+				? message.reasoning_content
+				: typeof message.reasoning === "string"
+					? message.reasoning
+					: ""
+
+		let note: string | undefined
+		if (!reply && reasoning) {
+			note = "Model returned only reasoning within 256 tokens; chat probe succeeded."
+		} else if (!reply) {
+			note = "Endpoint responded with HTTP 200 and an empty message content."
+		}
+
+		// Probe /models metadata without failing the connection test if unavailable.
+		let modelsAvailable = false
+		let modelsNote: string | undefined
+		let probedModel: string | undefined
+		let contextWindow: number | undefined
+
+		try {
+			const modelsRes = await fetchPaced(modelsUrl, {
+				method: "GET",
+				headers: { ...headers, Accept: "application/json" },
+				signal: controller.signal,
+			})
+			if (!modelsRes.ok) {
+				modelsNote = `/models returned HTTP ${modelsRes.status}`
+			} else {
+				const modelsJson = (await modelsRes.json()) as { data?: unknown } | unknown[]
+				const entries = Array.isArray((modelsJson as { data?: unknown })?.data)
+					? ((modelsJson as { data: unknown[] }).data ?? [])
+					: Array.isArray(modelsJson)
+						? modelsJson
+						: []
+				if (!entries.length) {
+					modelsNote = "/models returned no models"
+				} else {
+					const matched =
+						entries.find(
+							(item) => item && typeof item === "object" && (item as { id?: unknown }).id === modelId,
+						) ?? entries[0]
+					modelsAvailable = true
+					probedModel =
+						matched && typeof matched === "object" && typeof (matched as { id?: unknown }).id === "string"
+							? (matched as { id: string }).id
+							: undefined
+					contextWindow = readModelContextWindow(matched)
+					if (contextWindow) {
+						observedContextWindows.set(capKey, contextWindow)
+					}
+				}
+			}
+		} catch (err) {
+			modelsNote = `/models unavailable (${err instanceof Error ? err.message : String(err)})`
+		}
+
+		const configuredWindow = options.openAiCustomModelInfo?.contextWindow
+		const contextWarning =
+			contextWindow && configuredWindow && configuredWindow > contextWindow
+				? `Configured context window (${configuredWindow.toLocaleString()}) exceeds server's reported ${contextWindow.toLocaleString()}-token limit.`
+				: undefined
+
+		return {
+			ok: true,
+			reply,
+			note,
+			model: probedModel,
+			contextWindow,
+			contextWarning,
+			modelsAvailable,
+			modelsNote,
+		}
+	} catch (error) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : String(error),
+		}
+	} finally {
+		clearTimeout(timer)
+		externalSignal?.removeEventListener("abort", onExternalAbort)
 	}
 }

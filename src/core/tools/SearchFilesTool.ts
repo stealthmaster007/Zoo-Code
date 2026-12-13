@@ -3,8 +3,10 @@ import path from "path"
 import { type ClineSayTool } from "@roo-code/types"
 
 import { Task } from "../task/Task"
+import { formatResponse } from "../prompts/responses"
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { getTaskFilePrivacyOptions, isPathBlockedOutsideWorkspace } from "../privacy/filePolicy"
 import { regexSearchFiles } from "../../services/ripgrep"
 import type { ToolUse } from "../../shared/tools"
 
@@ -45,6 +47,18 @@ export class SearchFilesTool extends BaseTool<"search_files"> {
 		task.consecutiveMistakeCount = 0
 
 		const absolutePath = path.resolve(task.cwd, relDirPath)
+		const privacyOptions = await getTaskFilePrivacyOptions(task)
+		if (
+			await isPathBlockedOutsideWorkspace(absolutePath, privacyOptions.allowOutsideWorkspace, privacyOptions.cwd)
+		) {
+			task.consecutiveMistakeCount++
+			task.recordToolError("search_files")
+			task.didToolFailInCurrentTurn = true
+			const errorMessage = `Path "${relDirPath}" is outside the workspace. Enable "Allow access outside workspace" in settings if you intend to allow that.`
+			await task.say("error", errorMessage)
+			pushToolResult(formatResponse.toolError(errorMessage))
+			return
+		}
 		const isOutsideWorkspace = isPathOutsideWorkspace(absolutePath)
 
 		const sharedMessageProps: ClineSayTool = {
@@ -56,7 +70,14 @@ export class SearchFilesTool extends BaseTool<"search_files"> {
 		}
 
 		try {
-			const results = await regexSearchFiles(task.cwd, absolutePath, regex, filePattern, task.rooIgnoreController)
+			const results = await regexSearchFiles(
+				task.cwd,
+				absolutePath,
+				regex,
+				filePattern,
+				task.rooIgnoreController,
+				privacyOptions.allowSensitiveFiles,
+			)
 
 			const completeMessage = JSON.stringify({ ...sharedMessageProps, content: results } satisfies ClineSayTool)
 			const didApprove = await askApproval("tool", completeMessage)

@@ -1229,5 +1229,20 @@ export const openAiProviderDefinition = createProviderDefinition({
 		openAiHostHeader: z.string().optional(), // Keep temporarily for backward compatibility during migration.
 		openAiHeaders: z.record(z.string(), z.string()).optional(),
 		openAiExtraBody: openAiExtraBodySchema,
+		openAiThinking: z.enum(["auto", "enabled", "disabled"]).optional(),
+		openAiMaxThinkingTokens: z.number().int().min(0).optional(),
+		openAiMaxRequestsPerMinute: z.number().int().min(0).optional(),
 	},
 })
+
+export interface OpenAiConnectionProbeResult {
+	ok: boolean
+	reply?: string
+	note?: string
+	model?: string
+	contextWindow?: number
+	contextWarning?: string
+	modelsAvailable?: boolean
+	modelsNote?: string
+	error?: string
+}

@@ -9,6 +9,7 @@ import {
 	type ReasoningEffortExtended,
 	type OrganizationAllowList,
 	type ExtensionMessage,
+	type OpenAiConnectionProbeResult,
 	azureOpenAiDefaultApiVersion,
 	isAzureOpenAiBaseUrl,
 	openAiModelInfoSaneDefaults,
@@ -19,6 +20,7 @@ import {
 } from "@roo-code/types"
 
 import { useAppTranslation } from "@src/i18n/TranslationContext"
+import { vscode } from "@src/utils/vscode"
 import { Button, StandardTooltip } from "@src/components/ui"
 import { formatOpenAiExtraBodyValidationError } from "@src/utils/validate"
 
@@ -53,6 +55,8 @@ export const OpenAICompatible = ({
 	const [azureApiVersionSelected, setAzureApiVersionSelected] = useState(!!apiConfiguration.azureApiVersion)
 
 	const [openAiModels, setOpenAiModels] = useState<Record<string, ModelInfo> | null>(null)
+	const [isTestingConnection, setIsTestingConnection] = useState(false)
+	const [connectionResult, setConnectionResult] = useState<OpenAiConnectionProbeResult | null>(null)
 
 	const [customHeaders, setCustomHeaders] = useState<[string, string][]>(() => {
 		const headers = apiConfiguration.openAiHeaders || {}
@@ -136,10 +140,39 @@ export const OpenAICompatible = ({
 				setOpenAiModels(Object.fromEntries(updatedModels.map((item) => [item, openAiModelInfoSaneDefaults])))
 				break
 			}
+			case "openAiConnectionResult": {
+				setIsTestingConnection(false)
+				setConnectionResult(message.openAiConnectionResult ?? null)
+				break
+			}
 		}
 	}, [])
 
 	useEvent("message", onMessage)
+
+	const handleTestConnection = useCallback(() => {
+		setIsTestingConnection(true)
+		setConnectionResult(null)
+		vscode.postMessage({
+			type: "testOpenAiConnection",
+			values: {
+				baseUrl: apiConfiguration.openAiBaseUrl,
+				apiKey: apiConfiguration.openAiApiKey,
+				modelId: apiConfiguration.openAiModelId,
+				openAiHeaders: convertHeadersToObject(customHeaders),
+				maxRequestsPerMinute: apiConfiguration.openAiMaxRequestsPerMinute,
+				contextWindow:
+					apiConfiguration.openAiCustomModelInfo?.contextWindow ?? openAiModelInfoSaneDefaults.contextWindow,
+			},
+		})
+	}, [
+		apiConfiguration.openAiBaseUrl,
+		apiConfiguration.openAiApiKey,
+		apiConfiguration.openAiModelId,
+		apiConfiguration.openAiMaxRequestsPerMinute,
+		apiConfiguration.openAiCustomModelInfo?.contextWindow,
+		customHeaders,
+	])
 
 	return (
 		<>
@@ -163,6 +196,72 @@ export const OpenAICompatible = ({
 				className="w-full">
 				<label className="block font-medium mb-1">{t("settings:providers.apiKey")}</label>
 			</VSCodeTextField>
+			<div className="flex flex-col gap-2">
+				<div className="flex items-center gap-2">
+					<Button
+						variant="secondary"
+						disabled={
+							isTestingConnection || !apiConfiguration.openAiBaseUrl || !apiConfiguration.openAiModelId
+						}
+						onClick={handleTestConnection}
+						data-testid="openai-test-connection-button">
+						{isTestingConnection
+							? t("settings:providers.openAiCompatible.testingConnection")
+							: t("settings:providers.openAiCompatible.testConnection")}
+					</Button>
+				</div>
+				{connectionResult && (
+					<div
+						className={
+							connectionResult.ok
+								? "text-sm p-2 rounded border border-vscode-charts-green text-vscode-foreground"
+								: "text-sm p-2 rounded border border-vscode-errorForeground text-vscode-errorForeground"
+						}
+						data-testid="openai-test-connection-result">
+						{connectionResult.ok ? (
+							<div className="flex flex-col gap-1">
+								<div>
+									{t("settings:providers.openAiCompatible.connected")}
+									{connectionResult.model ? ` (${connectionResult.model})` : ""}
+									{connectionResult.reply
+										? t("settings:providers.openAiCompatible.replyPrefix", {
+												reply: connectionResult.reply,
+											})
+										: ""}
+								</div>
+								{connectionResult.contextWindow && (
+									<div className="text-xs text-vscode-descriptionForeground">
+										{t("settings:providers.openAiCompatible.contextWindow", {
+											count: connectionResult.contextWindow.toLocaleString(),
+										})}
+									</div>
+								)}
+								{connectionResult.note && (
+									<div className="text-xs text-vscode-descriptionForeground">
+										{connectionResult.note}
+									</div>
+								)}
+								{connectionResult.modelsNote && (
+									<div className="text-xs text-vscode-descriptionForeground">
+										{connectionResult.modelsNote}
+									</div>
+								)}
+								{connectionResult.contextWarning && (
+									<div className="text-xs text-vscode-editorWarning-foreground">
+										{connectionResult.contextWarning}
+									</div>
+								)}
+							</div>
+						) : (
+							<div>
+								{t("settings:providers.openAiCompatible.connectionFailed", {
+									error: connectionResult.error ?? "",
+								})}
+							</div>
+						)}
+					</div>
+				)}
+			</div>
 			<ModelPicker
 				apiConfiguration={apiConfiguration}
 				setApiConfigurationField={setApiConfigurationField}
@@ -355,6 +454,71 @@ export const OpenAICompatible = ({
 					/>
 				)}
 			</div>
+			<div className="flex flex-col gap-3">
+				<div>
+					<label className="block font-medium mb-1">
+						{t("settings:providers.openAiCompatible.thinkingModeLabel")}
+					</label>
+					<select
+						value={apiConfiguration.openAiThinking ?? "auto"}
+						onChange={(e) =>
+							setApiConfigurationField(
+								"openAiThinking",
+								e.target.value as "auto" | "enabled" | "disabled",
+							)
+						}
+						className="w-full p-1.5 bg-vscode-dropdown-background text-vscode-dropdown-foreground border border-vscode-dropdown-border rounded"
+						data-testid="openai-thinking-select">
+						<option value="auto">{t("settings:providers.openAiCompatible.thinkingAuto")}</option>
+						<option value="enabled">{t("settings:providers.openAiCompatible.thinkingEnabled")}</option>
+						<option value="disabled">{t("settings:providers.openAiCompatible.thinkingDisabled")}</option>
+					</select>
+				</div>
+
+				<div>
+					<VSCodeTextField
+						value={
+							apiConfiguration.openAiMaxThinkingTokens && apiConfiguration.openAiMaxThinkingTokens > 0
+								? apiConfiguration.openAiMaxThinkingTokens.toString()
+								: ""
+						}
+						type="text"
+						onInput={handleInputChange("openAiMaxThinkingTokens", (e) => {
+							const parsed = parseInt((e.target as HTMLInputElement).value, 10)
+							return isNaN(parsed) || parsed <= 0 ? 0 : parsed
+						})}
+						placeholder={t("settings:providers.openAiCompatible.maxThinkingTokensPlaceholder")}
+						className="w-full"
+						data-testid="openai-max-thinking-tokens-input">
+						<label className="block font-medium mb-1">
+							{t("settings:providers.openAiCompatible.maxThinkingTokensLabel")}
+						</label>
+					</VSCodeTextField>
+				</div>
+
+				<div>
+					<VSCodeTextField
+						value={
+							apiConfiguration.openAiMaxRequestsPerMinute &&
+							apiConfiguration.openAiMaxRequestsPerMinute > 0
+								? apiConfiguration.openAiMaxRequestsPerMinute.toString()
+								: ""
+						}
+						type="text"
+						onInput={handleInputChange("openAiMaxRequestsPerMinute", (e) => {
+							const parsed = parseInt((e.target as HTMLInputElement).value, 10)
+							return isNaN(parsed) || parsed <= 0 ? 0 : parsed
+						})}
+						placeholder={t("settings:providers.openAiCompatible.maxRpmPlaceholder")}
+						className="w-full"
+						data-testid="openai-max-rpm-input">
+						<label className="block font-medium mb-1">
+							{t("settings:providers.openAiCompatible.maxRpmLabel")}
+						</label>
+					</VSCodeTextField>
+				</div>
+			</div>
+
 			<div className="flex flex-col gap-3">
 				<div className="text-sm text-vscode-descriptionForeground whitespace-pre-line">
 					{t("settings:providers.customModel.capabilities")}

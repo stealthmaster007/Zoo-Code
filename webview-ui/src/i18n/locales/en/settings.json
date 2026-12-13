@@ -364,6 +364,17 @@
 				"description": "Allow Zoo to create and edit protected files (like .rooignore and .roo/ configuration files) without requiring approval."
 			}
 		},
+		"privacySandbox": {
+			"title": "Privacy & Workspace Sandbox",
+			"allowSensitiveFiles": {
+				"label": "Allow reading sensitive credential files",
+				"description": "When disabled (recommended), files matching credential patterns (.env, .npmrc, .netrc, .pgpass, .git-credentials, id_rsa/dsa/ecdsa/ed25519, *.pem, *.key, *.pfx, *.p12, *.keystore, *.jks, *credentials*, *secret*) are blocked from reading, editing, searching, and indexing."
+			},
+			"allowOutsideWorkspace": {
+				"label": "Allow access outside workspace",
+				"description": "When disabled (recommended), file read, write, edit, search, and list tools are confined to the active workspace folders."
+			}
+		},
 		"allowlists": {
 			"label": "Allowlists",
 			"description": "Grant access to individual files, without auto-approving a whole category of actions. One pattern per line, in .gitignore-inspired syntax: \"notes.md\" matches that file in any directory of the workspace, \"docs/scratch/**\" everything below that directory, and \"*.md\" any Markdown file. A pattern always names files, never directories, so \"docs\" grants nothing but a file called \"docs\"; write \"docs/**\" for a directory's contents. A leading \"./\" means the workspace root, while a leading \"/\" means the filesystem root, so \"/tmp/notes.md\" reaches outside the workspace, as does \"~/notes.md\", where a leading \"~/\" stands for your home directory. Prefix a pattern with \"!\" to exclude what an earlier line matched; as in .gitignore, the last matching line wins, so order counts. Upper and lower case are distinguished, except on Windows. Workspace-relative patterns are ignored while no folder is open, and nothing is auto-approved unless \"Auto-Approve\" above is enabled.",
@@ -453,6 +464,22 @@
 		"awsCustomArnDesc": "Make sure the region in the ARN matches your selected AWS Region above.",
 		"awsCustomArnBaseModel": "Underlying model",
 		"awsCustomArnBaseModelOther": "Other (not listed)",
+		"openAiCompatible": {
+			"testConnection": "Test Connection",
+			"testingConnection": "Testing Connection...",
+			"connected": "Connected",
+			"replyPrefix": " — Reply: \"{{reply}}\"",
+			"contextWindow": "Server context window: {{count}} tokens",
+			"connectionFailed": "Connection failed: {{error}}",
+			"thinkingModeLabel": "Thinking Mode (chat_template_kwargs)",
+			"thinkingAuto": "Auto (omit parameter)",
+			"thinkingEnabled": "Enabled (enable_thinking: true)",
+			"thinkingDisabled": "Disabled (enable_thinking: false)",
+			"maxThinkingTokensLabel": "Max Thinking Tokens",
+			"maxThinkingTokensPlaceholder": "0 (unset)",
+			"maxRpmLabel": "Max Requests Per Minute (Rate Limit Pacing)",
+			"maxRpmPlaceholder": "0 (no pacing)"
+		},
 		"awsCustomArnBaseModelDesc": "The model this ARN points to. Zoo Code uses it for thinking, temperature, context window, max output and pricing. Detected automatically when the ARN names its model.",
 		"awsCustomArnContextWindow": "Context window (tokens)",
 		"awsCustomArnMaxTokens": "Max output tokens",
@@ -1088,7 +1115,8 @@
 	"footer": {
 		"telemetry": {
 			"label": "Allow error and usage reporting",
-			"description": "Help improve Zoo Code by sending usage data and error reports, linked to a per-install identifier rather than your name or account. This telemetry does not collect your code or prompts. See our <privacyLink>privacy policy</privacyLink> for more details."
+			"description": "Help improve Zoo Code by sending usage data and error reports, linked to a per-install identifier rather than your name or account. This telemetry does not collect your code or prompts. See our <privacyLink>privacy policy</privacyLink> for more details.",
+			"disabledNotice": "Telemetry is permanently disabled in this privacy build. No usage analytics, crash reports, or background requests are sent."
 		},
 		"settings": {
 			"import": "Import",

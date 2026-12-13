@@ -15,7 +15,7 @@ import type { McpServer, McpToolStatus } from "./mcp.js"
 import { RouterModelsMessageType, type ModelInfo, type ModelRecord, type RouterModels } from "./model.js"
 import { LmStudioModelsMessageType } from "./providers/lm-studio.js"
 import { OllamaModelsMessageType } from "./providers/ollama.js"
-import { OpenAiModelsMessageType } from "./providers/openai.js"
+import { OpenAiModelsMessageType, type OpenAiConnectionProbeResult } from "./providers/openai.js"
 import { BedrockModelsMessageType, type BedrockCatalogEntry } from "./providers/bedrock.js"
 import { VsCodeLmModelsMessageType } from "./providers/vscode-llm.js"
 import type { OpenAiCodexRateLimitInfo } from "./providers/openai-codex-rate-limits.js"
@@ -75,6 +75,7 @@ export interface ExtensionMessage {
 		| typeof RouterModelsMessageType.routerModels
 		| "zooGatewayCredentialsReady"
 		| typeof OpenAiModelsMessageType.openAiModels
+		| "openAiConnectionResult"
 		| typeof BedrockModelsMessageType.bedrockModels
 		| typeof OllamaModelsMessageType.ollamaModels
 		| typeof LmStudioModelsMessageType.lmStudioModels
@@ -182,6 +183,7 @@ export interface ExtensionMessage {
 	clineMessage?: ClineMessage
 	routerModels?: RouterModels
 	openAiModels?: string[]
+	openAiConnectionResult?: OpenAiConnectionProbeResult
 	bedrockModels?: BedrockCatalogEntry[]
 	ollamaModels?: ModelRecord
 	lmStudioModels?: ModelRecord
@@ -325,6 +327,8 @@ export type ExtensionState = Pick<
 	| "alwaysAllowReadOnly"
 	| "alwaysAllowReadOnlyOutsideWorkspace"
 	| "allowedReadFiles"
+	| "allowSensitiveFiles"
+	| "allowOutsideWorkspace"
 	| "alwaysAllowWrite"
 	| "alwaysAllowWriteOutsideWorkspace"
 	| "alwaysAllowWriteProtected"
@@ -616,6 +620,7 @@ export interface WebviewMessage {
 		| typeof RouterModelsMessageType.requestRouterModels
 		| "requestProviderInfo"
 		| typeof OpenAiModelsMessageType.requestOpenAiModels
+		| "testOpenAiConnection"
 		| typeof BedrockModelsMessageType.requestBedrockModels
 		| typeof OllamaModelsMessageType.requestOllamaModels
 		| typeof LmStudioModelsMessageType.requestLmStudioModels

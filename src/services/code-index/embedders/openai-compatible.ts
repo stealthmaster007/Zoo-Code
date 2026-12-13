@@ -13,6 +13,10 @@ import { TelemetryEventName } from "@roo-code/types"
 import { TelemetryService } from "@roo-code/telemetry"
 import { Mutex } from "async-mutex"
 import { handleOpenAIError } from "../../../api/providers/utils/error-handler"
+import {
+	createOpenAiCompatibleFetch,
+	normalizeOpenAiCompatibleBaseUrl,
+} from "../../../api/providers/utils/openai-compatible-fetch"
 
 interface EmbeddingItem {
 	embedding: string | number[]
@@ -65,14 +69,15 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
 			throw new Error(t("embeddings:validation.apiKeyRequired"))
 		}
 
-		this.baseUrl = baseUrl
+		this.baseUrl = this.isFullEndpointUrl(baseUrl) ? baseUrl.trim() : normalizeOpenAiCompatibleBaseUrl(baseUrl)
 		this.apiKey = apiKey
 
 		// Wrap OpenAI client creation to handle invalid API key characters
 		try {
 			this.embeddingsClient = new OpenAI({
-				baseURL: baseUrl,
+				baseURL: this.baseUrl,
 				apiKey: apiKey,
+				fetch: createOpenAiCompatibleFetch(),
 			})
 		} catch (error) {
 			// Use the error handler to transform ByteString conversion errors
@@ -204,7 +209,8 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
 		batchTexts: string[],
 		model: string,
 	): Promise<OpenAIEmbeddingResponse> {
-		const response = await fetch(url, {
+		const officeFetch = createOpenAiCompatibleFetch()
+		const response = await officeFetch(url, {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",

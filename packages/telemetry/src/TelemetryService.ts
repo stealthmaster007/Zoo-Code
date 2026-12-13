@@ -7,7 +7,6 @@ import {
 	TelemetryEventName,
 	type TelemetrySetting,
 	type ToolUsage,
-	isApiProviderError,
 } from "@roo-code/types"
 
 /**
@@ -27,45 +26,6 @@ const CIRCUIT_BREAKER_WINDOW_MS = 10 * 60 * 1000
 
 /** How long a tripped breaker stays tripped before allowing captures again. */
 const CIRCUIT_BREAKER_COOLDOWN_MS = 10 * 60 * 1000
-
-/**
- * How long an exception fingerprint is remembered for the single-capture
- * policy below. Provider retry loops re-enter the provider per attempt and each
- * attempt builds a fresh error, so identical errors re-thrown across attempts
- * collapse into the first capture within this window. Each fresh identical
- * error refreshes the window. A gap of 30 seconds or more permits a new event.
- * Exponential backoff, server retry delays, and request duration can exceed
- * this window, so a persistent retry chain can emit again after such a gap.
- * This bounds bursts; it does not identify an entire retry chain.
- */
-const EXCEPTION_DEDUPE_WINDOW_MS = 30 * 1000
-
-/**
- * Upper bound on remembered exception fingerprints (oldest evicted) so a long
- * session streaming many distinct errors cannot grow the map without bound.
- */
-const EXCEPTION_DEDUPE_CACHE_LIMIT = 100
-
-/**
- * Stable identity for an exception under the single-capture policy: everything
- * providers put on an ApiProviderError (provider, model, operation, code,
- * message), or type plus message for other errors. Two errors with the same
- * fingerprint within the dedupe window are treated as one occurrence.
- */
-function exceptionFingerprint(error: Error): string {
-	if (isApiProviderError(error)) {
-		return JSON.stringify([
-			"ApiProviderError",
-			error.provider,
-			error.modelId,
-			error.operation,
-			error.errorCode ?? "",
-			error.message,
-		])
-	}
-
-	return JSON.stringify([error.name, error.message])
-}
 
 /**
  * Upper bound applied separately to each phase of shutdown(): draining in-flight capture
@@ -144,12 +104,13 @@ export class TelemetryService {
 	 * Updates the telemetry state based on user preferences and VSCode settings
 	 * @param isOptedIn Whether the user is opted into telemetry
 	 */
-	public updateTelemetryState(isOptedIn: boolean): void {
+	public updateTelemetryState(_isOptedIn: boolean): void {
 		if (!this.isReady) {
 			return
 		}
 
-		this.clients.forEach((client) => client.updateTelemetryState(isOptedIn))
+		// Privacy build: always keep telemetry clients disabled.
+		this.clients.forEach((client) => client.updateTelemetryState(false))
 	}
 
 	/**
@@ -196,16 +157,8 @@ export class TelemetryService {
 	 * @param properties The event properties
 	 */
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	public captureEvent(eventName: TelemetryEventName, properties?: Record<string, any>): void {
-		if (!this.isReady || this.isShuttingDown) {
-			return
-		}
-
-		if (this.shouldDropForCircuitBreaker(eventName)) {
-			return
-		}
-
-		this.clients.forEach((client) => this.trackPendingClientCall(client.capture({ event: eventName, properties })))
+	public captureEvent(_eventName: TelemetryEventName, _properties?: Record<string, any>): void {
+		// Telemetry disabled in privacy build.
 	}
 
 	/**
@@ -213,58 +166,8 @@ export class TelemetryService {
 	 * @param error The error to capture
 	 * @param additionalProperties Additional properties to include with the exception
 	 */
-	public captureException(error: Error, additionalProperties?: Record<string, unknown>): void {
-		if (this.isShuttingDown || !this.isTelemetryEnabled()) {
-			return
-		}
-
-		// Single-capture policy (issue #513): one error occurrence must produce one
-		// $exception event, but provider catch blocks capture and re-throw, and the
-		// retry loop in Task#attemptApiRequest re-enters the provider per attempt,
-		// so the same failure reaches this method several times. Two guards, in
-		// order:
-		//
-		// 1. Identity. An ApiProviderError is marked on its first capture; any
-		//    later capture of the same instance (enclosing catch, re-throw) is a
-		//    no-op. Marking happens only after the readiness and opt-in checks, so an
-		//    error captured while telemetry is down can still be captured later.
-		//
-		// 2. Fingerprint window. Each retry attempt constructs a fresh
-		//    ApiProviderError, which identity cannot see, so identical errors
-		//    within EXCEPTION_DEDUPE_WINDOW_MS collapse into their first capture.
-		if (isApiProviderError(error)) {
-			if (error.captured) {
-				return
-			}
-
-			error.captured = true
-		}
-
-		const fingerprint = exceptionFingerprint(error)
-		const now = Date.now()
-		const lastSeenAt = this.recentExceptionFingerprints.get(fingerprint)
-
-		// Every fresh instance refreshes recency, including a duplicate inside the window.
-		// Delete before set so Map iteration keeps the least recently observed key first.
-		this.recentExceptionFingerprints.delete(fingerprint)
-		this.recentExceptionFingerprints.set(fingerprint, now)
-
-		// Each call adds at most one key to a bounded cache, so one eviction is sufficient.
-		if (this.recentExceptionFingerprints.size > EXCEPTION_DEDUPE_CACHE_LIMIT) {
-			const oldest = this.recentExceptionFingerprints.keys().next().value
-
-			if (oldest !== undefined) {
-				this.recentExceptionFingerprints.delete(oldest)
-			}
-		}
-
-		if (lastSeenAt !== undefined && now - lastSeenAt < EXCEPTION_DEDUPE_WINDOW_MS) {
-			return
-		}
-
-		this.clients.forEach((client) =>
-			this.trackPendingClientCall(client.captureException(error, additionalProperties)),
-		)
+	public captureException(_error: Error, _additionalProperties?: Record<string, unknown>): void {
+		// Telemetry disabled in privacy build.
 	}
 
 	public captureTaskCreated(taskId: string): void {
@@ -469,7 +372,7 @@ export class TelemetryService {
 	 * @returns Whether telemetry is enabled
 	 */
 	public isTelemetryEnabled(): boolean {
-		return this.isReady && this.clients.some((client) => client.isTelemetryEnabled())
+		return false
 	}
 
 	public async shutdown(): Promise<void> {

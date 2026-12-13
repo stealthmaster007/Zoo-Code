@@ -4,7 +4,7 @@ import { Trans } from "react-i18next"
 import { ArrowRightLeft, Download, Upload, TriangleAlert, Bug, Lightbulb, Shield, MessagesSquare } from "lucide-react"
 import { VSCodeButton, VSCodeCheckbox, VSCodeLink } from "@vscode/webview-ui-toolkit/react"
 
-import { type ExtensionMessage, type TelemetrySetting, isTelemetryOptedIn } from "@roo-code/types"
+import { type ExtensionMessage, type TelemetrySetting } from "@roo-code/types"
 
 import { Package } from "@roo/package"
 
@@ -26,7 +26,14 @@ type AboutProps = HTMLAttributes<HTMLDivElement> & {
 	setDebug?: (debug: boolean) => void
 }
 
-export const About = ({ telemetrySetting, setTelemetrySetting, debug, setDebug, className, ...props }: AboutProps) => {
+export const About = ({
+	telemetrySetting: _telemetrySetting,
+	setTelemetrySetting: _setTelemetrySetting,
+	debug,
+	setDebug,
+	className,
+	...props
+}: AboutProps) => {
 	const { t } = useAppTranslation()
 	const [rooHistoryImportProgress, setRooHistoryImportProgress] = useState<RooHistoryImportProgress | null>(null)
 
@@ -110,22 +117,8 @@ export const About = ({ telemetrySetting, setTelemetrySetting, debug, setDebug, 
 					settingId="about-telemetry"
 					section="about"
 					label={t("settings:footer.telemetry.label")}>
-					<VSCodeCheckbox
-						checked={isTelemetryOptedIn(telemetrySetting)}
-						onChange={(e: any) => {
-							const checked = e.target.checked === true
-							setTelemetrySetting(checked ? "enabled" : "disabled")
-						}}>
-						{t("settings:footer.telemetry.label")}
-					</VSCodeCheckbox>
 					<p className="text-vscode-descriptionForeground text-sm mt-0">
-						<Trans
-							t={t}
-							i18nKey="settings:footer.telemetry.description"
-							components={{
-								privacyLink: <VSCodeLink href="https://www.zoocode.dev/privacy" />,
-							}}
-						/>
+						{t("settings:footer.telemetry.disabledNotice")}
 					</p>
 				</SearchableSetting>
 			</Section>

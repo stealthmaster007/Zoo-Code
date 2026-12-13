@@ -4,6 +4,7 @@ import { LanguageParser, loadRequiredLanguageParsers } from "./languageParser"
 import { fileExistsAtPath } from "../../utils/fs"
 import { parseMarkdown } from "./markdownParser"
 import { RooIgnoreController } from "../../core/ignore/RooIgnoreController"
+import { isSensitiveFile } from "../../core/privacy/filePolicy"
 import { QueryCapture } from "web-tree-sitter"
 import { isNonStructuralExtension } from "../shared/fallback-extensions"
 
@@ -126,7 +127,7 @@ export async function parseSourceCodeDefinitionsForFile(
 	// Special case for markdown files
 	if (ext === ".md" || ext === ".markdown") {
 		// Check if we have permission to access this file
-		if (rooIgnoreController && !rooIgnoreController.validateAccess(filePath)) {
+		if (isSensitiveFile(filePath) || (rooIgnoreController && !rooIgnoreController.validateAccess(filePath))) {
 			return undefined
 		}
 
@@ -316,7 +317,7 @@ async function parseFile(
 	rooIgnoreController?: RooIgnoreController,
 ): Promise<string | null> {
 	// Check if we have permission to access this file
-	if (rooIgnoreController && !rooIgnoreController.validateAccess(filePath)) {
+	if (isSensitiveFile(filePath) || (rooIgnoreController && !rooIgnoreController.validateAccess(filePath))) {
 		return null
 	}
 

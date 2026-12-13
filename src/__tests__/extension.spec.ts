@@ -285,7 +285,6 @@ describe("extension.ts", () => {
 	// Keys whose write must reject, so the real seed helper's failure path runs
 	// against the Memento boundary rather than a module double.
 	let rejectingCommandListKeys: Set<string>
-	let settingsUpdatedHandler: ((data: Record<string, never>) => void | Promise<void>) | undefined
 
 	// Partial double: activate() reads only extensionPath, globalState, subscriptions and
 	// extensionMode. The mode defaults to Production, where the proxy registers nothing.
@@ -313,8 +312,6 @@ describe("extension.ts", () => {
 		globalStateValues = new Map<string, unknown>()
 		rejectingCommandListKeys = new Set<string>()
 		mockContext = createMockContext()
-
-		settingsUpdatedHandler = undefined
 	})
 
 	test(
@@ -1050,76 +1047,20 @@ describe("extension.ts", () => {
 		})
 	})
 
-	describe("cloud organization settings handling", () => {
+	describe("privacy build startup isolation", () => {
 		beforeEach(() => {
 			vi.resetModules()
 		})
 
-		test("settings updates refresh webview state and contain failures", async () => {
+		test("does not initialize CloudService or background model cache refresh on activation", async () => {
 			const { CloudService } = await import("@roo-code/cloud")
-			const { ClineProvider } = await import("../core/webview/ClineProvider")
-
-			vi.mocked(CloudService.createInstance).mockImplementation(async (_context, _logger, handlers) => {
-				settingsUpdatedHandler = handlers?.["settings-updated"]
-				return {
-					off: vi.fn(),
-					on: vi.fn(),
-					telemetryClient: null,
-					authService: null,
-					hasActiveSession: vi.fn().mockReturnValue(false),
-				} as unknown as never
-			})
-
-			vi.mocked(CloudService.hasInstance).mockReturnValue(true)
-
-			// Activate the extension
-			const { activate } = await import("../extension")
-			await activate(mockContext)
-
-			const provider = (
-				ClineProvider as unknown as {
-					getVisibleInstance(): { postStateToWebviewWithoutClineMessages: ReturnType<typeof vi.fn> }
-				}
-			).getVisibleInstance()
-			provider.postStateToWebviewWithoutClineMessages.mockClear()
-			const refreshError = new Error("state refresh failed")
-			provider.postStateToWebviewWithoutClineMessages.mockRejectedValueOnce(refreshError)
-
-			settingsUpdatedHandler!({})
-			await Promise.resolve()
-
-			expect(provider.postStateToWebviewWithoutClineMessages).toHaveBeenCalledTimes(1)
-			const vscode = await import("vscode")
-			const channel = vi.mocked(vscode.window.createOutputChannel).mock.results.at(-1)?.value
-			expect(channel?.appendLine).toHaveBeenCalledWith(
-				"[CloudService] Failed to refresh state after settings update: state refresh failed",
-			)
-		})
-
-		test("activation continues when model cache refresh initialization fails", async () => {
 			const { initializeModelCacheRefresh } = await import("../api/providers/fetchers/modelCache")
-			vi.mocked(initializeModelCacheRefresh).mockRejectedValueOnce(new Error("cache startup failed"))
 
 			const { activate } = await import("../extension")
 			await expect(activate(mockContext)).resolves.toBeDefined()
-			await Promise.resolve()
 
-			const vscode = await import("vscode")
-			const channel = vi.mocked(vscode.window.createOutputChannel).mock.results.at(-1)?.value
-			expect(channel?.appendLine).toHaveBeenCalledWith(
-				"[ModelCache] Background refresh initialization failed: cache startup failed",
-			)
-		})
-
-		test("activation continues when CloudService initialization fails", async () => {
-			const { CloudService } = await import("@roo-code/cloud")
-
-			vi.mocked(CloudService.createInstance).mockRejectedValue(new Error("cloud init failed"))
-			vi.mocked(CloudService.hasInstance).mockReturnValue(false)
-
-			const { activate } = await import("../extension")
-
-			await expect(activate(mockContext)).resolves.toBeDefined()
+			expect(CloudService.createInstance).not.toHaveBeenCalled()
+			expect(initializeModelCacheRefresh).not.toHaveBeenCalled()
 		})
 	})
 
@@ -1140,7 +1081,7 @@ describe("extension.ts", () => {
 			expect(vscode.env.onDidChangeTelemetryEnabled).toHaveBeenCalledWith(expect.any(Function))
 		})
 
-		test("re-evaluates telemetry state from stored settings when VS Code's global toggle changes", async () => {
+		test("keeps telemetry disabled even when stored setting and VS Code global toggle are enabled", async () => {
 			const vscode = await import("vscode")
 			const { TelemetryService } = await import("@roo-code/telemetry")
 			const { ContextProxy } = await import("../core/config/ContextProxy")
@@ -1157,12 +1098,10 @@ describe("extension.ts", () => {
 			const updateTelemetryStateMock = vi.mocked(TelemetryService.instance.updateTelemetryState)
 			updateTelemetryStateMock.mockClear()
 
-			// The real vscode.env.onDidChangeTelemetryEnabled event carries no payload; the handler
-			// must read the current vscode.env.isTelemetryEnabled value, not any argument it's called with.
 			const onDidChangeHandler = vi.mocked(vscode.env.onDidChangeTelemetryEnabled).mock.calls[0][0]
 			onDidChangeHandler(undefined as never)
 
-			expect(updateTelemetryStateMock).toHaveBeenCalledWith(true)
+			expect(updateTelemetryStateMock).toHaveBeenCalledWith(false)
 		})
 
 		test("treats a disabled stored setting as opted out even when VS Code telemetry is enabled", async () => {

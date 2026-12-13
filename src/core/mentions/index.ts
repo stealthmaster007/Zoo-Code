@@ -16,6 +16,7 @@ import { DEFAULT_LINE_LIMIT } from "../prompts/tools/native-tools/read_file"
 import { FileContextTracker } from "../context-tracking/FileContextTracker"
 
 import { RooIgnoreController } from "../ignore/RooIgnoreController"
+import { checkFilePrivacyPolicy, isSensitiveFile } from "../privacy/filePolicy"
 import { getCommand, type Command } from "../../services/command/commands"
 import { buildSkillResult, resolveSkillContentForMode, type SkillLookup } from "../../services/skills/skillInvocation"
 import type { SkillContent } from "../../shared/skills"
@@ -106,6 +107,7 @@ export async function parseMentions(
 	maxDiagnosticMessages: number = 50,
 	skillsManager?: SkillLookup,
 	currentMode: string = "code",
+	privacyOptions: { allowSensitiveFiles?: boolean; allowOutsideWorkspace?: boolean } = {},
 ): Promise<ParseMentionsResult> {
 	const mentions: Set<string> = new Set()
 	const validCommands: Map<string, Command> = new Map()
@@ -190,6 +192,7 @@ export async function parseMentions(
 					rooIgnoreController,
 					showRooIgnoredFiles,
 					fileContextTracker,
+					privacyOptions,
 				)
 				contentBlocks.push(fileResult)
 			} catch (error) {
@@ -268,10 +271,24 @@ async function getFileOrFolderContentWithMetadata(
 	rooIgnoreController?: any,
 	showRooIgnoredFiles: boolean = false,
 	fileContextTracker?: FileContextTracker,
+	privacyOptions: { allowSensitiveFiles?: boolean; allowOutsideWorkspace?: boolean } = {},
 ): Promise<MentionContentBlock> {
 	const unescapedPath = unescapeSpaces(mentionPath)
 	const absPath = path.resolve(cwd, unescapedPath)
 	const isFolder = mentionPath.endsWith("/")
+
+	const privacyCheck = await checkFilePrivacyPolicy(absPath, {
+		...privacyOptions,
+		cwd,
+		allowSensitiveWrite: isFolder,
+	})
+	if (!privacyCheck.allowed) {
+		return {
+			type: isFolder ? "folder" : "file",
+			path: mentionPath,
+			content: `[read_file for '${mentionPath}']\nError: ${privacyCheck.message}`,
+		}
+	}
 
 	try {
 		const stats = await fs.stat(absPath)
@@ -336,6 +353,9 @@ async function getFileOrFolderContentWithMetadata(
 				let isIgnored = false
 				if (rooIgnoreController) {
 					isIgnored = !rooIgnoreController.validateAccess(entryPath)
+				}
+				if (!privacyOptions.allowSensitiveFiles && isSensitiveFile(entryPath)) {
+					isIgnored = true
 				}
 
 				if (isIgnored && !showRooIgnoredFiles) {

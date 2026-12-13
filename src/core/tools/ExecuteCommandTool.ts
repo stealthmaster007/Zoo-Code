@@ -18,6 +18,7 @@ import { ToolUse, ToolResponse } from "../../shared/tools"
 import { formatResponse } from "../prompts/responses"
 import { unescapeHtmlEntities } from "../../utils/text-normalization"
 import { parseCommand } from "../../shared/parse-command"
+import { findSensitiveFileInCommand, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import {
 	ExitCodeDetails,
 	RooTerminalCallbacks,
@@ -132,6 +133,19 @@ export class ExecuteCommandTool extends BaseTool<"execute_command"> {
 			if (ignoredFileAttemptedToAccess) {
 				await task.say("rooignore_error", ignoredFileAttemptedToAccess)
 				pushToolResult(formatResponse.rooIgnoreError(ignoredFileAttemptedToAccess))
+				return
+			}
+
+			const privacyOptions = await getTaskFilePrivacyOptions(task)
+			const sensitiveFileAttempted = findSensitiveFileInCommand(
+				canonicalCommand,
+				privacyOptions.allowSensitiveFiles ?? false,
+			)
+			if (sensitiveFileAttempted) {
+				const errorMsg = `Refusing to read ${path.basename(sensitiveFileAttempted)}: it looks like a credential file. Enable "Allow reading sensitive files" in settings if the model really needs it.`
+				await task.say("error", errorMsg)
+				task.didToolFailInCurrentTurn = true
+				pushToolResult(formatResponse.toolError(errorMsg))
 				return
 			}
 

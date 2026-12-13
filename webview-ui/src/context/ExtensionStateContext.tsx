@@ -280,8 +280,10 @@ export const createInitialExtensionState = (): ExtensionState => ({
 	maxOpenTabsContext: 20,
 	maxWorkspaceFiles: 200,
 	cwd: "",
-	telemetrySetting: "unset",
+	telemetrySetting: "disabled",
 	showRooIgnoredFiles: true, // Default to showing .rooignore'd files with lock symbol (current behavior).
+	allowSensitiveFiles: false,
+	allowOutsideWorkspace: false,
 	enableSubfolderRules: false, // Default to disabled - must be enabled to load rules from subdirectories
 	renderContext: "sidebar",
 	maxReadFileLine: -1, // Default max line limit for read_file tool (-1 for default)

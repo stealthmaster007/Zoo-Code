@@ -5,6 +5,7 @@ import * as readline from "readline"
 import * as vscode from "vscode"
 
 import { RooIgnoreController } from "../../core/ignore/RooIgnoreController"
+import { isSensitiveFile } from "../../core/privacy/filePolicy"
 import { fileExistsAtPath } from "../../utils/fs"
 /*
 This file provides functionality to perform regex searches on files using ripgrep.
@@ -172,6 +173,7 @@ export async function regexSearchFiles(
 	regex: string,
 	filePattern?: string,
 	rooIgnoreController?: RooIgnoreController,
+	allowSensitiveFiles: boolean = false,
 ): Promise<string> {
 	const vscodeAppRoot = vscode.env.appRoot
 	const rgPath = await getBinPath(vscodeAppRoot)
@@ -250,10 +252,16 @@ export async function regexSearchFiles(
 
 	// console.log(results)
 
-	// Filter results using RooIgnoreController if provided
-	const filteredResults = rooIgnoreController
-		? results.filter((result) => rooIgnoreController.validateAccess(result.file))
-		: results
+	// Filter results using RooIgnoreController and sensitive file policy
+	const filteredResults = results.filter((result) => {
+		if (!allowSensitiveFiles && isSensitiveFile(result.file)) {
+			return false
+		}
+		if (rooIgnoreController && !rooIgnoreController.validateAccess(result.file)) {
+			return false
+		}
+		return true
+	})
 
 	return formatResults(filteredResults, cwd)
 }

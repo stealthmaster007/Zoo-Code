@@ -1,3 +1,4 @@
+import * as path from "path"
 import { createHash } from "crypto"
 import { Uri } from "vscode"
 import { v5 as uuidv5 } from "uuid"
@@ -6,6 +7,7 @@ import type { FilePreparationDependencies } from "./file-preparation-dependencie
 import { MAX_FILE_SIZE_BYTES, QDRANT_CODE_BLOCK_NAMESPACE } from "../constants"
 import { generateNormalizedAbsolutePath, generateRelativeFilePath } from "../shared/get-relative-path"
 import { isPathInIgnoredDirectory } from "../../glob/ignore-utils"
+import { isSensitiveFile } from "../../../core/privacy/filePolicy"
 
 /** Prepares one file for batching without writing points or mutating the hash cache. */
 export class FilePreparation {
@@ -65,6 +67,11 @@ export class FilePreparation {
 		const relativeFilePath = generateRelativeFilePath(filePath, dependencies.workspacePath)
 		if (isPathInIgnoredDirectory(relativeFilePath)) {
 			return "File is in an ignored directory"
+		}
+
+		// Never index dotfiles or sensitive credential files (matches qwen-agent SemanticIndex).
+		if (path.basename(filePath).startsWith(".") || isSensitiveFile(filePath)) {
+			return "File is a dotfile or credential file"
 		}
 
 		if (

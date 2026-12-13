@@ -43,6 +43,7 @@ describe("ListFilesTool", () => {
 	let tool: ListFilesTool
 	let mockTask: Task
 	let mockCallbacks: ToolCallbacks
+	let mockProviderDeref: ReturnType<typeof vi.fn>
 
 	/** Cross-platform workspace path used in mock task setup and assertions. */
 	const TEST_WORKSPACE = path.resolve(path.sep, "test", "workspace")
@@ -61,9 +62,9 @@ describe("ListFilesTool", () => {
 			rooIgnoreController: undefined,
 			rooProtectedController: undefined,
 			providerRef: {
-				deref: vi.fn().mockReturnValue({
+				deref: (mockProviderDeref = vi.fn().mockReturnValue({
 					getState: vi.fn().mockResolvedValue({ showRooIgnoredFiles: false }),
-				}),
+				})),
 			},
 			ask: vi.fn().mockResolvedValue(undefined),
 		} as unknown as Task
@@ -304,6 +305,9 @@ describe("ListFilesTool", () => {
 
 	it("should set isOutsideWorkspace to true when path is outside", async () => {
 		vi.mocked(isPathOutsideWorkspace).mockReturnValue(true)
+		mockProviderDeref.mockReturnValue({
+			getState: vi.fn().mockResolvedValue({ showRooIgnoredFiles: false, allowOutsideWorkspace: true }),
+		})
 		const params = { path: "../outside", recursive: false }
 
 		await tool.execute(params, mockTask, mockCallbacks)
@@ -567,6 +571,9 @@ describe("ListFilesTool", () => {
 
 	it("should handle root directory path", async () => {
 		vi.mocked(listFiles).mockResolvedValue([["/"], false])
+		mockProviderDeref.mockReturnValue({
+			getState: vi.fn().mockResolvedValue({ showRooIgnoredFiles: false, allowOutsideWorkspace: true }),
+		})
 		const params = { path: "/", recursive: false }
 
 		await tool.execute(params, mockTask, mockCallbacks)

@@ -3985,6 +3985,8 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 			maxDiagnosticMessages: state?.maxDiagnosticMessages ?? 50,
 			skillsManager: provider?.getSkillsManager(),
 			currentMode: await this.getTaskMode(),
+			allowSensitiveFiles: state?.allowSensitiveFiles ?? false,
+			allowOutsideWorkspace: state?.allowOutsideWorkspace ?? false,
 		})
 
 		// A cancelled task must not switch the mode. A listener can cancel while the content loads.

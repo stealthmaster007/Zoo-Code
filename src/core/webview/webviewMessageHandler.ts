@@ -10,7 +10,6 @@ import {
 	type Language,
 	type GlobalState,
 	type ClineMessage,
-	type TelemetrySetting,
 	type ModelRecord,
 	type ProviderSettings,
 	type Command as SlashCommand,
@@ -23,6 +22,7 @@ import {
 	checkoutRestorePayloadSchema,
 	getCompletionCheckpoint,
 	providerIdentifiers,
+	openAiModelInfoSaneDefaults,
 	retiredProviderIdentifiers,
 	LmStudioModelsMessageType,
 	OllamaModelsMessageType,
@@ -30,7 +30,6 @@ import {
 	BedrockModelsMessageType,
 	RouterModelsMessageType,
 	VsCodeLmModelsMessageType,
-	isTelemetryOptedIn,
 	type MentionSegment,
 	globalSettingsSchema,
 	isMcpDynamicLoadKey,
@@ -43,6 +42,7 @@ import { TelemetryService } from "@roo-code/telemetry"
 import { type ApiMessage } from "../task-persistence/apiMessages"
 import { saveTaskMessages } from "../task-persistence"
 import { isInvalidDisplayValue } from "../config/displaySettings"
+import { isSensitiveFile } from "../privacy/filePolicy"
 import { importRooTaskHistory } from "../task-persistence/importRooTaskHistory"
 
 import { ClineProvider } from "./ClineProvider"
@@ -101,7 +101,7 @@ import { fileExistsAtPath } from "../../utils/fs"
 import { playTts, setTtsEnabled, setTtsSpeed, stopTts } from "../../utils/tts"
 import { searchCommits } from "../../utils/git"
 import { withCommandListLock, exportSettings, importSettingsWithFeedback } from "../config/importExport"
-import { getOpenAiModels } from "../../api/providers/openai"
+import { getOpenAiModels, testOpenAiConnection } from "../../api/providers/openai"
 import { getVsCodeLmModels } from "../../api/providers/vscode-lm"
 import { getGitHubCopilotViewState } from "../../services/language-models/copilotViewState"
 import {
@@ -721,10 +721,7 @@ export const webviewMessageHandler = async (
 						return
 					}
 
-					const telemetrySetting = getGlobalState("telemetrySetting") || "unset"
-					TelemetryService.instance.updateTelemetryState(
-						isTelemetryOptedIn(telemetrySetting) && vscode.env.isTelemetryEnabled,
-					)
+					TelemetryService.instance.updateTelemetryState(false)
 				})
 
 			await telemetrySettingQueue.catch((error) =>
@@ -1938,7 +1935,7 @@ export const webviewMessageHandler = async (
 			break
 		}
 		case OpenAiModelsMessageType.requestOpenAiModels:
-			if (message?.values?.baseUrl && message?.values?.apiKey) {
+			if (message?.values?.baseUrl) {
 				const openAiModels = await getOpenAiModels(
 					message?.values?.baseUrl,
 					message?.values?.apiKey,
@@ -1949,6 +1946,29 @@ export const webviewMessageHandler = async (
 			}
 
 			break
+		case "testOpenAiConnection": {
+			const values = (message?.values ?? {}) as Record<string, unknown>
+			const result = await testOpenAiConnection({
+				openAiBaseUrl: typeof values.baseUrl === "string" ? values.baseUrl : undefined,
+				openAiApiKey: typeof values.apiKey === "string" ? values.apiKey : undefined,
+				openAiModelId: typeof values.modelId === "string" ? values.modelId : undefined,
+				openAiHeaders:
+					values.openAiHeaders && typeof values.openAiHeaders === "object"
+						? (values.openAiHeaders as Record<string, string>)
+						: undefined,
+				openAiMaxRequestsPerMinute:
+					typeof values.maxRequestsPerMinute === "number" ? values.maxRequestsPerMinute : undefined,
+				openAiCustomModelInfo:
+					typeof values.contextWindow === "number"
+						? { ...openAiModelInfoSaneDefaults, contextWindow: values.contextWindow }
+						: undefined,
+			})
+			await provider.postMessageToWebview({
+				type: "openAiConnectionResult",
+				openAiConnectionResult: result,
+			})
+			break
+		}
 		case VsCodeLmModelsMessageType.githubCopilotSignIn:
 		case VsCodeLmModelsMessageType.githubCopilotReconnect: {
 			// Plain sign-in and Reconnect run as separate attempts, so an older one can finish after a newer one.
@@ -2758,14 +2778,18 @@ export const webviewMessageHandler = async (
 				}
 
 				try {
-					// Get showRooIgnoredFiles setting from state
-					const { showRooIgnoredFiles = false } = (await provider.getState()) ?? {}
+					// Get showRooIgnoredFiles and allowSensitiveFiles settings from state
+					const { showRooIgnoredFiles = false, allowSensitiveFiles = false } =
+						(await provider.getState()) ?? {}
 
-					// Filter results using RooIgnoreController if showRooIgnoredFiles is false
+					// Filter results using RooIgnoreController and sensitive file policy
 					let filteredResults = results
+					if (!allowSensitiveFiles) {
+						filteredResults = filteredResults.filter((r) => !isSensitiveFile(r.path))
+					}
 					if (!showRooIgnoredFiles && rooIgnoreController) {
-						const allowedPaths = rooIgnoreController.filterPaths(results.map((r) => r.path))
-						filteredResults = results.filter((r) => allowedPaths.includes(r.path))
+						const allowedPaths = rooIgnoreController.filterPaths(filteredResults.map((r) => r.path))
+						filteredResults = filteredResults.filter((r) => allowedPaths.includes(r.path))
 					}
 
 					// Send results back to webview
@@ -3296,39 +3320,13 @@ export const webviewMessageHandler = async (
 			}
 			break
 		case "telemetrySetting": {
-			// Chain onto the shared queue so a concurrent "telemetrySetting" message (e.g. a
-			// rapid toggle) can't interleave its read-write-apply sequence with this one -- see
-			// the telemetrySettingQueue comment above for why that matters. Swallow a prior
-			// link's rejection before chaining (rather than letting .then() propagate it) so one
-			// failed update can't permanently poison every subsequent telemetrySetting message
-			// for the rest of the session.
 			const thisUpdate = telemetrySettingQueue
 				.catch(() => undefined)
 				.then(async () => {
-					const telemetrySetting = message.text as TelemetrySetting
-					const previousSetting = getGlobalState("telemetrySetting") || "unset"
-					const isOptedIn = isTelemetryOptedIn(telemetrySetting)
-					const wasPreviouslyOptedIn = isTelemetryOptedIn(previousSetting)
-
-					// If turning telemetry OFF, fire event BEFORE disabling
-					if (wasPreviouslyOptedIn && !isOptedIn && TelemetryService.hasInstance()) {
-						TelemetryService.instance.captureTelemetrySettingsChanged(previousSetting, telemetrySetting)
-					}
-
-					// Update the telemetry state. vscode.env.isTelemetryEnabled is ANDed in
-					// (matching extension.ts's onDidChangeTelemetryEnabled listener) so this can't
-					// re-enable telemetry while VS Code's global toggle is off -- the
-					// captureTelemetrySettingsChanged calls above/below still track the user's
-					// stored preference transition on its own, independent of that live toggle.
-					await updateGlobalState("telemetrySetting", telemetrySetting)
+					await updateGlobalState("telemetrySetting", "disabled")
 
 					if (TelemetryService.hasInstance()) {
-						TelemetryService.instance.updateTelemetryState(isOptedIn && vscode.env.isTelemetryEnabled)
-					}
-
-					// If turning telemetry ON, fire event AFTER enabling
-					if (!wasPreviouslyOptedIn && isOptedIn && TelemetryService.hasInstance()) {
-						TelemetryService.instance.captureTelemetrySettingsChanged(previousSetting, telemetrySetting)
+						TelemetryService.instance.updateTelemetryState(false)
 					}
 
 					await provider.postStateToWebview()

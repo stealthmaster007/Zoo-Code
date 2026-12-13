@@ -339,6 +339,8 @@ const SettingsView = forwardRef<SettingsViewRef, SettingsViewProps>(({ onDone, t
 	const {
 		alwaysAllowReadOnly,
 		alwaysAllowReadOnlyOutsideWorkspace,
+		allowSensitiveFiles,
+		allowOutsideWorkspace,
 		allowedReadFiles,
 		allowedCommands,
 		deniedCommands,
@@ -728,6 +730,8 @@ const SettingsView = forwardRef<SettingsViewRef, SettingsViewProps>(({ onDone, t
 					language,
 					alwaysAllowReadOnly: alwaysAllowReadOnly ?? undefined,
 					alwaysAllowReadOnlyOutsideWorkspace: alwaysAllowReadOnlyOutsideWorkspace ?? undefined,
+					allowSensitiveFiles: allowSensitiveFiles ?? false,
+					allowOutsideWorkspace: allowOutsideWorkspace ?? false,
 					allowedReadFiles: allowedReadFiles ?? [],
 					alwaysAllowWrite: alwaysAllowWrite ?? undefined,
 					alwaysAllowWriteOutsideWorkspace: alwaysAllowWriteOutsideWorkspace ?? undefined,
@@ -1337,6 +1341,8 @@ const SettingsView = forwardRef<SettingsViewRef, SettingsViewProps>(({ onDone, t
 							<AutoApproveSettings
 								alwaysAllowReadOnly={alwaysAllowReadOnly}
 								alwaysAllowReadOnlyOutsideWorkspace={alwaysAllowReadOnlyOutsideWorkspace}
+								allowSensitiveFiles={allowSensitiveFiles}
+								allowOutsideWorkspace={allowOutsideWorkspace}
 								allowedReadFiles={allowedReadFiles}
 								alwaysAllowWrite={alwaysAllowWrite}
 								alwaysAllowWriteOutsideWorkspace={alwaysAllowWriteOutsideWorkspace}

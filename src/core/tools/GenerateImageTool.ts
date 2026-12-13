@@ -13,6 +13,7 @@ import { formatResponse } from "../prompts/responses"
 import { fileExistsAtPath } from "../../utils/fs"
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { EXPERIMENT_IDS, experiments } from "../../shared/experiments"
 import { OpenRouterHandler } from "../../api/providers/openrouter"
 import { BaseTool, ToolCallbacks } from "./BaseTool"
@@ -63,6 +64,16 @@ export class GenerateImageTool extends BaseTool<"generate_image"> {
 			return
 		}
 
+		const privacyOptions = await getTaskFilePrivacyOptions(task)
+		const outputPrivacyCheck = await checkFilePrivacyPolicy(path.resolve(task.cwd, relPath), privacyOptions)
+		if (!outputPrivacyCheck.allowed) {
+			const errorMsg = outputPrivacyCheck.message ?? "Access denied by privacy policy."
+			await task.say("error", errorMsg)
+			task.didToolFailInCurrentTurn = true
+			pushToolResult(formatResponse.toolError(errorMsg))
+			return
+		}
+
 		let inputImageData: string | undefined
 		if (inputImagePath) {
 			const inputImageFullPath = path.resolve(task.cwd, inputImagePath)
@@ -81,6 +92,15 @@ export class GenerateImageTool extends BaseTool<"generate_image"> {
 			if (!inputImageAccessAllowed) {
 				await task.say("rooignore_error", inputImagePath)
 				pushToolResult(formatResponse.rooIgnoreError(inputImagePath))
+				return
+			}
+
+			const inputPrivacyCheck = await checkFilePrivacyPolicy(inputImageFullPath, privacyOptions)
+			if (!inputPrivacyCheck.allowed) {
+				const errorMsg = inputPrivacyCheck.message ?? "Access denied by privacy policy."
+				await task.say("error", errorMsg)
+				task.didToolFailInCurrentTurn = true
+				pushToolResult(formatResponse.toolError(errorMsg))
 				return
 			}
 

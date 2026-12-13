@@ -31,16 +31,8 @@ export async function initZooCodeAuth(context: vscode.ExtensionContext): Promise
 	_cachedUserEmail = await secretStorage.get(ZOO_CODE_USER_EMAIL_KEY)
 	_cachedUserImage = await secretStorage.get(ZOO_CODE_USER_IMAGE_KEY)
 
-	// Validate persisted auth state on init before reporting the user as connected.
-	// Network errors / 5xx ("unreachable") leave the cached session in place so a
-	// transient backend blip doesn't force users to sign in again.
-	if (_cachedToken) {
-		const result = await verifyZooCodeToken()
-		if (result === "invalid") {
-			await clearZooCodeUserInfo()
-			await clearZooCodeToken()
-		}
-	}
+	// Privacy build: do not phone external zoocode.dev endpoints on startup.
+	// Token verification runs only if the user explicitly triggers auth/disconnect.
 
 	// Watch for secret changes and update cache
 	context.secrets.onDidChange((e) => {

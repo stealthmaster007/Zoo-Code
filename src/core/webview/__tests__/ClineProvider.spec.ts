@@ -3302,9 +3302,10 @@ describe("ClineProvider", () => {
 			)?.[1]
 
 			expect(csp).toBeDefined()
-			expect(csp).toContain("connect-src vscode-webview://test-csp-source ")
+			expect(csp).toContain("connect-src vscode-webview://test-csp-source")
 			if (build === "getHtmlContent") {
-				expect(csp).toContain("connect-src vscode-webview://test-csp-source https://us.i.posthog.com;")
+				expect(csp).toContain("connect-src vscode-webview://test-csp-source;")
+				expect(csp).not.toContain("posthog.com")
 			}
 			expect(csp).not.toContain("evil.example")
 			expect(csp).not.toContain("requesty")
@@ -3335,10 +3336,9 @@ describe("ClineProvider", () => {
 
 		expect(mockWebviewView.webview.html).toContain("<!DOCTYPE html>")
 
-		// Verify Content Security Policy contains the necessary PostHog domains
-		expect(mockWebviewView.webview.html).toContain(
-			"connect-src vscode-webview://test-csp-source https://us.i.posthog.com",
-		)
+		// Verify Content Security Policy keeps connect-src restricted to webview source (no PostHog domains)
+		expect(mockWebviewView.webview.html).toContain("connect-src vscode-webview://test-csp-source;")
+		expect(mockWebviewView.webview.html).not.toContain("posthog.com")
 
 		// Extract the script-src directive section and verify required security elements
 		const html = mockWebviewView.webview.html

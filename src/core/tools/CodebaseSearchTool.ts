@@ -1,8 +1,10 @@
+import * as path from "path"
 import * as vscode from "vscode"
 
 import { Task } from "../task/Task"
 import { CodeIndexManagerRegistry } from "../../services/code-index/code-index-manager-registry"
 import { getWorkspacePath } from "../../utils/path"
+import { getTaskFilePrivacyOptions, isPathBlockedOutsideWorkspace, isSensitiveFile } from "../privacy/filePolicy"
 import { formatResponse } from "../prompts/responses"
 import { VectorStoreSearchResult } from "../../services/code-index/interfaces"
 import type { ToolUse } from "../../shared/tools"
@@ -51,6 +53,33 @@ export class CodebaseSearchTool extends BaseTool<"codebase_search"> {
 		task.consecutiveMistakeCount = 0
 
 		try {
+			const privacyOptions = await getTaskFilePrivacyOptions(task)
+			if (directoryPrefix) {
+				const targetPath = path.resolve(workspacePath, directoryPrefix)
+				if (
+					await isPathBlockedOutsideWorkspace(
+						targetPath,
+						privacyOptions.allowOutsideWorkspace,
+						privacyOptions.cwd ?? workspacePath,
+					)
+				) {
+					task.consecutiveMistakeCount++
+					task.didToolFailInCurrentTurn = true
+					const errorMessage = `Path "${directoryPrefix}" is outside the workspace. Enable "Allow access outside workspace" in settings if you intend to allow that.`
+					await task.say("error", errorMessage)
+					pushToolResult(formatResponse.toolError(errorMessage))
+					return
+				}
+				if (!privacyOptions.allowSensitiveFiles && isSensitiveFile(targetPath)) {
+					task.consecutiveMistakeCount++
+					task.didToolFailInCurrentTurn = true
+					const errorMessage = `Refusing to search ${path.basename(targetPath)}: it looks like a credential file.`
+					await task.say("error", errorMessage)
+					pushToolResult(formatResponse.toolError(errorMessage))
+					return
+				}
+			}
+
 			const context = task.providerRef.deref()?.context
 			if (!context) {
 				throw new Error("Extension context is not available.")

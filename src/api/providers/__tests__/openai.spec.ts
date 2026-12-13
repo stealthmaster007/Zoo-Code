@@ -17,7 +17,6 @@ import {
 	type ModelInfo,
 	providerIdentifiers,
 } from "@roo-code/types"
-import { Package } from "../../../shared/package"
 import { makeApiHandlerOptions, makeCreateMessageMetadata } from "../../../test-utils/api"
 import { asyncStreamFrom, collectStream } from "../../../test-utils/stream"
 import { expectNoLoneSurrogates } from "../../../test-utils/surrogates"
@@ -346,17 +345,14 @@ describe("OpenAiHandler", () => {
 			expect(handlerWithCustomUrl).toBeInstanceOf(OpenAiHandler)
 		})
 
-		it("should set default headers correctly", () => {
-			// Check that the OpenAI constructor was called with correct parameters
+		it("should set clean default headers and office-compatible fetch", () => {
+			// Privacy build: do not leak Zoo-Code-Org HTTP-Referer / X-Title headers on OpenAI-compatible requests.
 			expect(vi.mocked(OpenAI)).toHaveBeenCalledWith({
 				baseURL: expect.any(String),
 				apiKey: expect.any(String),
-				defaultHeaders: {
-					"HTTP-Referer": "https://github.com/Zoo-Code-Org/Zoo-Code",
-					"X-Title": "Zoo Code",
-					"User-Agent": `ZooCode/${Package.version}`,
-				},
+				defaultHeaders: {},
 				timeout: MOCK_TIMEOUT_MS,
+				fetch: expect.any(Function),
 			})
 		})
 

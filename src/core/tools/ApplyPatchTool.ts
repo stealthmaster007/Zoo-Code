@@ -5,6 +5,7 @@ import { type ClineSayTool, DEFAULT_WRITE_DELAY_MS } from "@roo-code/types"
 
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { Task } from "../task/Task"
 import { formatResponse } from "../prompts/responses"
 import { RecordSource } from "../context-tracking/FileContextTrackerTypes"
@@ -102,6 +103,8 @@ export class ApplyPatchTool extends BaseTool<"apply_patch"> {
 				return
 			}
 
+			const privacyOptions = await getTaskFilePrivacyOptions(task)
+
 			// Process each file change
 			for (const change of changes) {
 				const relPath = change.path
@@ -112,6 +115,17 @@ export class ApplyPatchTool extends BaseTool<"apply_patch"> {
 				if (!accessAllowed) {
 					await task.say("rooignore_error", relPath)
 					pushToolResult(formatResponse.rooIgnoreError(relPath))
+					return
+				}
+
+				const privacyCheck = await checkFilePrivacyPolicy(absolutePath, privacyOptions)
+				if (!privacyCheck.allowed) {
+					task.consecutiveMistakeCount++
+					task.recordToolError("apply_patch")
+					task.didToolFailInCurrentTurn = true
+					const errorMessage = privacyCheck.message ?? "Access denied by privacy policy."
+					await task.say("error", errorMessage)
+					pushToolResult(formatResponse.toolError(errorMessage))
 					return
 				}
 
@@ -388,6 +402,20 @@ export class ApplyPatchTool extends BaseTool<"apply_patch"> {
 				task.consecutiveMistakeCount++
 				task.recordToolError("apply_patch")
 				const errorMessage = `Cannot move file to write-protected path: ${change.movePath}`
+				await task.say("error", errorMessage)
+				pushToolResult(formatResponse.toolError(errorMessage))
+				await task.diffViewProvider.reset()
+				return
+			}
+
+			const movePrivacyCheck = await checkFilePrivacyPolicy(
+				moveAbsolutePath,
+				await getTaskFilePrivacyOptions(task),
+			)
+			if (!movePrivacyCheck.allowed) {
+				task.consecutiveMistakeCount++
+				task.recordToolError("apply_patch")
+				const errorMessage = movePrivacyCheck.message ?? "Access denied by privacy policy."
 				await task.say("error", errorMessage)
 				pushToolResult(formatResponse.toolError(errorMessage))
 				await task.diffViewProvider.reset()

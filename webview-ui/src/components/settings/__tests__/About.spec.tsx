@@ -164,34 +164,15 @@ describe("About", () => {
 		)
 	})
 
-	it("shows the telemetry checkbox as checked when the setting is explicitly enabled", () => {
+	it("renders the privacy notice and no telemetry opt-in checkbox", () => {
 		render(
 			<TranslationProvider>
 				<About {...defaultProps} telemetrySetting="enabled" />
 			</TranslationProvider>,
 		)
 
-		expect(screen.getByRole("checkbox", { name: /telemetry/i })).toBeChecked()
-	})
-
-	it("shows the telemetry checkbox as checked when the setting is unset (disclosed opt-out default)", () => {
-		render(
-			<TranslationProvider>
-				<About {...defaultProps} telemetrySetting="unset" />
-			</TranslationProvider>,
-		)
-
-		expect(screen.getByRole("checkbox", { name: /telemetry/i })).toBeChecked()
-	})
-
-	it("does not show the telemetry checkbox as checked when the setting is disabled", () => {
-		render(
-			<TranslationProvider>
-				<About {...defaultProps} telemetrySetting="disabled" />
-			</TranslationProvider>,
-		)
-
-		expect(screen.getByRole("checkbox", { name: /telemetry/i })).not.toBeChecked()
+		expect(screen.queryByRole("checkbox", { name: /telemetry/i })).not.toBeInTheDocument()
+		expect(screen.getByText("settings:footer.telemetry.disabledNotice")).toBeInTheDocument()
 	})
 
 	it("renders export, import, and reset buttons", () => {

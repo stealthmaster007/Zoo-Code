@@ -6,6 +6,7 @@ import { TelemetryService } from "@roo-code/telemetry"
 
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { Task } from "../task/Task"
 import { formatResponse } from "../prompts/responses"
 import { fileExistsAtPath } from "../../utils/fs"
@@ -62,6 +63,17 @@ export class ApplyDiffTool extends BaseTool<"apply_diff"> {
 			}
 
 			const absolutePath = path.resolve(task.cwd, relPath)
+			const privacyCheck = await checkFilePrivacyPolicy(absolutePath, await getTaskFilePrivacyOptions(task))
+			if (!privacyCheck.allowed) {
+				task.consecutiveMistakeCount++
+				task.recordToolError("apply_diff")
+				task.didToolFailInCurrentTurn = true
+				const errorMessage = privacyCheck.message ?? "Access denied by privacy policy."
+				await task.say("error", errorMessage)
+				pushToolResult(formatResponse.toolError(errorMessage))
+				return
+			}
+
 			const fileExists = await fileExistsAtPath(absolutePath)
 
 			if (!fileExists) {

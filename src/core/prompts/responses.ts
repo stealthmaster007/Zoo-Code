@@ -3,6 +3,7 @@ import * as path from "path"
 import * as diff from "diff"
 import { RooIgnoreController, LOCK_TEXT_SYMBOL } from "../ignore/RooIgnoreController"
 import { RooProtectedController } from "../protect/RooProtectedController"
+import { isSensitiveFile } from "../privacy/filePolicy"
 import { getImageMimeType, isSupportedImageMimeType } from "../../utils/imageMime"
 
 export const formatResponse = {
@@ -144,8 +145,10 @@ Otherwise, if you have not completed the task and do not need additional informa
 		rooIgnoreController: RooIgnoreController | undefined,
 		showRooIgnoredFiles: boolean,
 		rooProtectedController?: RooProtectedController,
+		allowSensitiveFiles: boolean = false,
 	): string => {
 		const sorted = files
+			.filter((file) => allowSensitiveFiles || !isSensitiveFile(file))
 			.map((file) => {
 				// convert absolute path to relative path
 				const relativePath = path.relative(absolutePath, file).toPosix()

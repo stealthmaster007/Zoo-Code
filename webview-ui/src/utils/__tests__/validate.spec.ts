@@ -460,11 +460,18 @@ describe("Model Validation Functions", () => {
 
 		it("returns required-field errors before Extra Body errors", () => {
 			const config = createConfig("not json")
-			config.openAiApiKey = undefined
+			config.openAiBaseUrl = undefined
 
 			expect(validateApiConfiguration(config, t, mockRouterModels, allowAllOrganization)).toBe(
 				"settings:validation.openAi",
 			)
+		})
+
+		it("allows keyless OpenAI-compatible office gateways when baseUrl and modelId are provided", () => {
+			const config = createConfig("")
+			config.openAiApiKey = undefined
+
+			expect(validateApiConfiguration(config, t, mockRouterModels, allowAllOrganization)).toBeUndefined()
 		})
 
 		it("formats a reserved-key result without a key list", () => {

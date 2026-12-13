@@ -5,6 +5,7 @@ import { type ClineSayTool, DEFAULT_WRITE_DELAY_MS } from "@roo-code/types"
 
 import { getReadablePath } from "../../utils/path"
 import { isPathOutsideWorkspace } from "../../utils/pathUtils"
+import { checkFilePrivacyPolicy, getTaskFilePrivacyOptions } from "../privacy/filePolicy"
 import { Task } from "../task/Task"
 import { formatResponse } from "../prompts/responses"
 import { RecordSource } from "../context-tracking/FileContextTrackerTypes"
@@ -72,10 +73,20 @@ export class EditTool extends BaseTool<"edit"> {
 				return
 			}
 
+			const absolutePath = path.resolve(task.cwd, relPath)
+			const privacyCheck = await checkFilePrivacyPolicy(absolutePath, await getTaskFilePrivacyOptions(task))
+			if (!privacyCheck.allowed) {
+				task.consecutiveMistakeCount++
+				task.recordToolError("edit")
+				task.didToolFailInCurrentTurn = true
+				const errorMessage = privacyCheck.message ?? "Access denied by privacy policy."
+				await task.say("error", errorMessage)
+				pushToolResult(formatResponse.toolError(errorMessage))
+				return
+			}
+
 			// Check if file is write-protected
 			const isWriteProtected = task.rooProtectedController?.isWriteProtected(relPath) || false
-
-			const absolutePath = path.resolve(task.cwd, relPath)
 
 			const fileExists = await fileExistsAtPath(absolutePath)
 			if (!fileExists) {

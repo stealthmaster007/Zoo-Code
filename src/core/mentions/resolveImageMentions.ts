@@ -1,6 +1,7 @@
 import * as path from "path"
 
 import { mentionRegexGlobal, unescapeSpaces } from "../../shared/context-mentions"
+import { isSensitiveFile } from "../privacy/filePolicy"
 import { getImageMimeType, isSupportedImageMimeType } from "../../utils/imageMime"
 import {
 	isSupportedImageFormat,
@@ -119,6 +120,10 @@ export async function resolveImageMentions({
 		}
 
 		if (rooIgnoreController && !rooIgnoreController.validateAccess(relPath)) {
+			continue
+		}
+
+		if (isSensitiveFile(absPath)) {
 			continue
 		}
 

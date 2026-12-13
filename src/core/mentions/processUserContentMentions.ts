@@ -47,6 +47,8 @@ export async function expandUserMentions({
 	maxDiagnosticMessages = 50,
 	skillsManager,
 	currentMode = "code",
+	allowSensitiveFiles = false,
+	allowOutsideWorkspace = false,
 }: {
 	segments: MentionSegment[]
 	cwd: string
@@ -57,6 +59,8 @@ export async function expandUserMentions({
 	maxDiagnosticMessages?: number
 	skillsManager?: SkillLookup
 	currentMode?: string
+	allowSensitiveFiles?: boolean
+	allowOutsideWorkspace?: boolean
 }): Promise<ExpandUserMentionsResult> {
 	let commandMode: string | undefined
 	let text = ""
@@ -77,6 +81,7 @@ export async function expandUserMentions({
 			maxDiagnosticMessages,
 			skillsManager,
 			currentMode,
+			{ allowSensitiveFiles, allowOutsideWorkspace },
 		)
 		// Capture the first mode found
 		if (!commandMode && result.mode) {

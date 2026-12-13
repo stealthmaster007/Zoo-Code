@@ -22,6 +22,8 @@ import { useAutoApprovalToggles } from "@/hooks/useAutoApprovalToggles"
 type AutoApproveSettingsProps = HTMLAttributes<HTMLDivElement> & {
 	alwaysAllowReadOnly?: boolean
 	alwaysAllowReadOnlyOutsideWorkspace?: boolean
+	allowSensitiveFiles?: boolean
+	allowOutsideWorkspace?: boolean
 	allowedReadFiles?: string[]
 	alwaysAllowWrite?: boolean
 	alwaysAllowWriteOutsideWorkspace?: boolean
@@ -42,6 +44,8 @@ type AutoApproveSettingsProps = HTMLAttributes<HTMLDivElement> & {
 	setCachedStateField: SetCachedStateField<
 		| "alwaysAllowReadOnly"
 		| "alwaysAllowReadOnlyOutsideWorkspace"
+		| "allowSensitiveFiles"
+		| "allowOutsideWorkspace"
 		| "allowedReadFiles"
 		| "alwaysAllowWrite"
 		| "alwaysAllowWriteOutsideWorkspace"
@@ -72,6 +76,8 @@ const isCheckboxTarget = (target: EventTarget | null): target is EventTarget & {
 export const AutoApproveSettings = ({
 	alwaysAllowReadOnly,
 	alwaysAllowReadOnlyOutsideWorkspace,
+	allowSensitiveFiles,
+	allowOutsideWorkspace,
 	allowedReadFiles,
 	alwaysAllowWrite,
 	alwaysAllowWriteOutsideWorkspace,
@@ -259,6 +265,57 @@ export const AutoApproveSettings = ({
 						</SearchableSetting>
 					</div>
 				)}
+
+				<div className="flex flex-col gap-3 pl-3 border-l-2 border-vscode-button-background">
+					<div className="flex items-center gap-4 font-bold">
+						<span className="codicon codicon-shield" />
+						<div>{t("settings:autoApprove.privacySandbox.title")}</div>
+					</div>
+
+					<SearchableSetting
+						settingId="privacy-allow-sensitive-files"
+						section="autoApprove"
+						label={t("settings:autoApprove.privacySandbox.allowSensitiveFiles.label")}>
+						<VSCodeCheckbox
+							checked={allowSensitiveFiles ?? false}
+							onChange={(e: any) =>
+								setCachedStateField(
+									"allowSensitiveFiles",
+									isCheckboxTarget(e.target) ? e.target.checked : false,
+								)
+							}
+							data-testid="allow-sensitive-files-checkbox">
+							<span className="font-medium">
+								{t("settings:autoApprove.privacySandbox.allowSensitiveFiles.label")}
+							</span>
+						</VSCodeCheckbox>
+						<div className="text-vscode-descriptionForeground text-sm mt-1">
+							{t("settings:autoApprove.privacySandbox.allowSensitiveFiles.description")}
+						</div>
+					</SearchableSetting>
+
+					<SearchableSetting
+						settingId="privacy-allow-outside-workspace"
+						section="autoApprove"
+						label={t("settings:autoApprove.privacySandbox.allowOutsideWorkspace.label")}>
+						<VSCodeCheckbox
+							checked={allowOutsideWorkspace ?? false}
+							onChange={(e: any) =>
+								setCachedStateField(
+									"allowOutsideWorkspace",
+									isCheckboxTarget(e.target) ? e.target.checked : false,
+								)
+							}
+							data-testid="allow-outside-workspace-checkbox">
+							<span className="font-medium">
+								{t("settings:autoApprove.privacySandbox.allowOutsideWorkspace.label")}
+							</span>
+						</VSCodeCheckbox>
+						<div className="text-vscode-descriptionForeground text-sm mt-1">
+							{t("settings:autoApprove.privacySandbox.allowOutsideWorkspace.description")}
+						</div>
+					</SearchableSetting>
+				</div>
 
 				{/*
 				 * Shown regardless of the category toggles above: listing a file

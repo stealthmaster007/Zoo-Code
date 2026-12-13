@@ -294,11 +294,6 @@
 			"count": 27
 		}
 	},
-	"api/providers/openai.ts": {
-		"@typescript-eslint/no-explicit-any": {
-			"count": 2
-		}
-	},
 	"api/providers/openrouter.ts": {
 		"@typescript-eslint/no-explicit-any": {
 			"count": 6
@@ -931,7 +926,7 @@
 	},
 	"core/webview/__tests__/telemetrySettingsTracking.spec.ts": {
 		"@typescript-eslint/no-explicit-any": {
-			"count": 4
+			"count": 2
 		}
 	},
 	"core/webview/__tests__/webviewMessageHandler.cloudAuth.spec.ts": {

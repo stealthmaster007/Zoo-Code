@@ -79,6 +79,12 @@ export const DEFAULT_WORKSPACE_COMMAND_LISTS_ENABLED = false
  */
 export const DEFAULT_ALWAYS_DENY_UNAPPROVED_COMMANDS = false
 
+/** Default for blocking credential/secret files from being read or sent to the model. */
+export const DEFAULT_ALLOW_SENSITIVE_FILES = false
+
+/** Default for confining file/search/list tools to the active workspace. */
+export const DEFAULT_ALLOW_OUTSIDE_WORKSPACE = false
+
 /**
  * Terminal output preview size options for persisted command output.
  *
@@ -254,6 +260,8 @@ export const globalSettingsSchema = z.object({
 	maxOpenTabsContext: z.number().optional(),
 	maxWorkspaceFiles: z.number().optional(),
 	showRooIgnoredFiles: z.boolean().optional(),
+	allowSensitiveFiles: z.boolean().optional(),
+	allowOutsideWorkspace: z.boolean().optional(),
 	enableSubfolderRules: z.boolean().optional(),
 	maxImageFileSize: z.number().optional(),
 	maxTotalImageSize: z.number().optional(),

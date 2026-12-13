@@ -1,33 +1,20 @@
-import posthog from "posthog-js"
+import { type TelemetrySetting } from "@roo-code/types"
 
-import { type TelemetrySetting, isTelemetryOptedIn } from "@roo-code/types"
-
+/**
+ * Privacy-build no-op TelemetryClient.
+ * Never loads posthog-js or sends telemetry from the webview.
+ */
 class TelemetryClient {
 	private static instance: TelemetryClient
 	private static telemetryEnabled: boolean = false
 
 	public updateTelemetryState(
-		telemetrySetting: TelemetrySetting,
-		apiKey?: string,
-		distinctId?: string,
-		vscodeTelemetryEnabled: boolean = true,
+		_telemetrySetting: TelemetrySetting,
+		_apiKey?: string,
+		_distinctId?: string,
+		_vscodeTelemetryEnabled: boolean = false,
 	) {
-		posthog.reset()
-
-		if (isTelemetryOptedIn(telemetrySetting) && apiKey && distinctId && vscodeTelemetryEnabled) {
-			TelemetryClient.telemetryEnabled = true
-
-			posthog.init(apiKey, {
-				api_host: "https://us.i.posthog.com",
-				persistence: "localStorage",
-				loaded: () => posthog.identify(distinctId),
-				capture_pageview: false,
-				capture_pageleave: false,
-				autocapture: false,
-			})
-		} else {
-			TelemetryClient.telemetryEnabled = false
-		}
+		TelemetryClient.telemetryEnabled = false
 	}
 
 	public static getInstance(): TelemetryClient {
@@ -38,19 +25,8 @@ class TelemetryClient {
 		return TelemetryClient.instance
 	}
 
-	public capture(eventName: string, properties?: Record<string, any>) {
-		if (TelemetryClient.telemetryEnabled) {
-			try {
-				posthog.capture(eventName, {
-					appName: process.env.PKG_NAME,
-					appVersion: process.env.PKG_VERSION,
-					releaseChannel: process.env.PKG_RELEASE_CHANNEL || "stable",
-					...properties,
-				})
-			} catch (_error) {
-				// Silently fail if there's an error capturing an event.
-			}
-		}
+	public capture(_eventName: string, _properties?: Record<string, any>) {
+		// Telemetry disabled in privacy build.
 	}
 }
 

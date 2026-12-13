@@ -15,9 +15,8 @@ if (fs.existsSync(envPath)) {
 	}
 }
 
-import { isTelemetryOptedIn } from "@roo-code/types"
 import { CloudService } from "@roo-code/cloud"
-import { TelemetryService, PostHogTelemetryClient } from "@roo-code/telemetry"
+import { TelemetryService } from "@roo-code/telemetry"
 import { customToolRegistry } from "@roo-code/core"
 
 import "./utils/path" // Necessary to have access to String.prototype.toPosix.
@@ -54,8 +53,6 @@ import {
 	CodeActionProvider,
 } from "./activate"
 import { initializeI18n } from "./i18n"
-import { buildApiHandler } from "./api"
-import { initializeModelCacheRefresh } from "./api/providers/fetchers/modelCache"
 import { initZooCodeAuth } from "./services/zoo-code-auth"
 
 /**
@@ -69,7 +66,6 @@ import { initZooCodeAuth } from "./services/zoo-code-auth"
 let outputChannel: vscode.OutputChannel
 let extensionContext: vscode.ExtensionContext
 let cloudService: CloudService | undefined
-
 let settingsUpdatedHandler: (() => void) | undefined
 
 /**
@@ -144,14 +140,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	// Migrate old settings to new
 	await migrateSettings(context, outputChannel)
 
-	// Initialize telemetry service.
+	// Initialize telemetry service as a disabled privacy-build no-op.
 	const telemetryService = TelemetryService.createInstance()
-
-	try {
-		telemetryService.register(new PostHogTelemetryClient())
-	} catch (error) {
-		console.warn("Failed to register PostHogTelemetryClient:", error)
-	}
 
 	// Create logger for cloud services.
 	const cloudLogger = createDualLogger(createOutputChannelLogger(outputChannel))
@@ -229,25 +219,14 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	const contextProxy = await ContextProxy.getInstance(context)
 	const updateTelemetryState = () => {
-		const telemetrySetting = contextProxy.getGlobalState("telemetrySetting") ?? "unset"
-		TelemetryService.instance.updateTelemetryState(
-			isTelemetryOptedIn(telemetrySetting) && vscode.env.isTelemetryEnabled,
-		)
+		TelemetryService.instance.updateTelemetryState(false)
 	}
 
 	updateTelemetryState()
 
-	// React live to VS Code's global telemetry toggle (recommended over only reading
-	// telemetry.telemetryLevel, which PostHogTelemetryClient still checks as a secondary gate).
-	// vscode.env.isTelemetryEnabled is ANDed in directly because the deprecated
-	// telemetry.telemetryLevel setting the client checks doesn't reflect this live event.
 	context.subscriptions.push(
 		vscode.env.onDidChangeTelemetryEnabled(() => {
 			updateTelemetryState()
-
-			// Push the new vscode.env.isTelemetryEnabled value to the webview too, so its
-			// own PostHog client (gated separately in TelemetryClient.ts) can't keep
-			// sending events after the global toggle flips off mid-session.
 			void ClineProvider.getVisibleInstance()?.postStateToWebviewWithoutClineMessages()
 		}),
 	)
@@ -292,30 +271,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(webviewFocusTracker)
 	const provider = new ClineProvider(context, outputChannel, "sidebar", contextProxy, webviewFocusTracker, mdmService)
 
-	// Initialize Roo Code Cloud service.
-	settingsUpdatedHandler = () => {
-		void ClineProvider.getVisibleInstance()
-			?.postStateToWebviewWithoutClineMessages()
-			.catch((error) => {
-				outputChannel.appendLine(
-					`[CloudService] Failed to refresh state after settings update: ${error instanceof Error ? error.message : String(error)}`,
-				)
-			})
-	}
-
-	try {
-		cloudService = await CloudService.createInstance(context, cloudLogger, {
-			"settings-updated": settingsUpdatedHandler,
-		})
-
-		// Add to subscriptions for proper cleanup on deactivate.
-		context.subscriptions.push(cloudService)
-	} catch (error) {
-		cloudService = undefined
-		outputChannel.appendLine(
-			`[CloudService] Initialization failed; continuing without cloud startup dependencies: ${error instanceof Error ? error.message : String(error)}`,
-		)
-	}
+	// Cloud service is disabled in the privacy build to prevent background polling/auth calls.
+	cloudService = undefined
 
 	// Finish initializing the provider.
 	TelemetryService.instance.setProvider(provider)
@@ -441,12 +398,8 @@ export async function activate(context: vscode.ExtensionContext) {
 		})
 	}
 
-	// Initialize background model cache refresh
-	void initializeModelCacheRefresh((provider) => buildApiHandler({ apiProvider: provider })).catch((error) => {
-		outputChannel.appendLine(
-			`[ModelCache] Background refresh initialization failed: ${error instanceof Error ? error.message : String(error)}`,
-		)
-	})
+	// Background public provider model cache refresh is disabled in the privacy build
+	// so startup never contacts openrouter.ai, ai-gateway.vercel.sh, or nano-gpt.com.
 
 	const providerFactory = new ClineProviderFactory(context, outputChannel, webviewFocusTracker)
 	return new API(outputChannel, provider, providerFactory, socketPath, enableLogging)

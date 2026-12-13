@@ -97,6 +97,7 @@ describe("ApplyDiffTool isOutsideWorkspace", () => {
 					getState: vi.fn().mockResolvedValue({
 						diagnosticsEnabled: false,
 						writeDelayMs: 0,
+						allowOutsideWorkspace: true,
 						experiments: { preventFocusDisruption },
 					}),
 				}),
