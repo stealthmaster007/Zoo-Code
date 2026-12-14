@@ -46,7 +46,17 @@ Zoo Code builds on the foundation created by Roo Code and continues to expand it
 - **More dependable terminal and editing workflows** — fixes for premature terminal completion, task-state races, context management, diff editing, and provider-specific tool use.
 - **More control over your workspace** — rules management, per-mode MCP restrictions, multi-root path controls, model reasoning options, and completion change review actions.
 
-## What is new in Zoo Code v3.102.0
+## What is new in Zoo Code v3.102.0 (Privacy Build)
+
+Download the prebuilt VSIX from [GitHub Releases](https://github.com/stealthmaster007/Zoo-Code/releases/tag/v3.102.0).
+
+### Privacy & Enterprise Hardening (`privacy-build`)
+
+- **Telemetry removed:** `PostHogTelemetryClient`, `TelemetryClient`, and telemetry event emission have been removed/stubbed out so usage data is not collected or sent.
+- **Workspace file sandbox & sensitive-file protection:** File access and search tools enforce workspace boundaries and block sensitive credential files (such as `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, SSH keys `id_*`, `*.pem`/`*.key`/`*.pfx`/`*.p12`/`*.keystore`/`*.jks`, and `*credentials*`/`*secret*` files) by default, configurable via Settings.
+- **OpenAI-compatible gateway networking:** Normalizes OpenAI-compatible base URLs, strips `x-stainless-*`, `http-referer`, `x-title`, and placeholder `Authorization` headers, supports system proxy routing, and adds client-side rate-limit pacing and retry handling.
+
+### Upstream v3.102.0 Highlights
 
 - 🤖 New models: Use GPT-6.3 Astra on the OpenAI and OpenAI - ChatGPT Plus/Pro (Codex) providers. Add MiniMax M4 with a 1M context window. Add Claude Fable 5.2 on the Anthropic provider.
 - 💻 Inline Terminal: Choose the shell the Inline Terminal uses in Settings → Features → Terminal. An empty value falls back to the VS Code default shell.
@@ -131,10 +141,22 @@ To turn off dynamic tool loading, set **Search turns** to `0`. Change these sett
 
 ## Local Setup & Development
 
-1. **Clone** the repo:
+### Install from Prebuilt VSIX
+
+Download `zoo-code-3.102.0.vsix` from [GitHub Releases](https://github.com/stealthmaster007/Zoo-Code/releases) and install it via the VS Code CLI:
 
 ```sh
-git clone https://github.com/Zoo-Code-Org/Zoo-Code.git
+code --install-extension zoo-code-3.102.0.vsix
+```
+
+### Build from Source
+
+1. **Clone** the repo and check out `privacy-build`:
+
+```sh
+git clone https://github.com/stealthmaster007/Zoo-Code.git
+cd Zoo-Code
+git checkout privacy-build
 ```
 
 2. **Install dependencies**:
